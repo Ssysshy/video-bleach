@@ -175,6 +175,102 @@ func (c *ArkClient) AnalyzeTone(ctx context.Context, modelID, systemPrompt, tran
 	return parsed, nil
 }
 
+type VideoKeyframeInput struct {
+	TimeSec float64
+	Path    string
+}
+
+func (c *ArkClient) AnalyzeVideoKeyframes(ctx context.Context, modelID, systemPrompt string, frames []VideoKeyframeInput, durationSec float64, transcript string) (model.VisualAnalysis, error) {
+	if c.APIKey == "" {
+		return model.VisualAnalysis{}, fmt.Errorf("请先在系统配置中填写火山方舟 API Key")
+	}
+	if strings.TrimSpace(modelID) == "" {
+		modelID = model.DefaultVisionModel
+	}
+	if strings.TrimSpace(systemPrompt) == "" {
+		systemPrompt = model.DefaultVisualAnalysisPrompt
+	}
+	if len(frames) == 0 {
+		return model.VisualAnalysis{}, fmt.Errorf("缺少可供视觉分析的关键帧")
+	}
+
+	var desc strings.Builder
+	desc.WriteString(fmt.Sprintf("原参考视频总时长约 %.1f 秒，以下按时间顺序提供 %d 张关键帧截图，请拆解其构图光线、景别运镜、表情变化和秒级肢体动作分镜：\n", durationSec, len(frames)))
+	for i, f := range frames {
+		desc.WriteString(fmt.Sprintf("- 图%d：第 %.1f 秒\n", i+1, f.TimeSec))
+	}
+	if strings.TrimSpace(transcript) != "" {
+		desc.WriteString("\n参考口播逐字稿（便于结合语义理解停顿与强调动作）：\n")
+		desc.WriteString(truncateString(transcript, 800))
+	}
+
+	userContent := make([]map[string]any, 0, len(frames)+1)
+	userContent = append(userContent, map[string]any{
+		"type": "text",
+		"text": desc.String(),
+	})
+	for _, f := range frames {
+		dataURI, err := fileToDataURI(f.Path)
+		if err != nil {
+			continue
+		}
+		userContent = append(userContent, map[string]any{
+			"type": "image_url",
+			"image_url": map[string]string{
+				"url": dataURI,
+			},
+		})
+	}
+	if len(userContent) <= 1 {
+		return model.VisualAnalysis{}, fmt.Errorf("编码原视频关键帧失败")
+	}
+
+	payload := map[string]any{
+		"model": strings.TrimSpace(modelID),
+		"messages": []map[string]any{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": userContent},
+		},
+		"max_tokens":  1500,
+		"temperature": 0.35,
+	}
+	raw, err := c.postJSON(ctx, "/chat/completions", payload)
+	if err != nil {
+		return model.VisualAnalysis{}, err
+	}
+
+	var resp struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Error *struct {
+			Message string `json:"message"`
+			Code    string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return model.VisualAnalysis{}, fmt.Errorf("解析视觉分析响应失败: %w", err)
+	}
+	if resp.Error != nil && resp.Error.Message != "" {
+		return model.VisualAnalysis{}, fmt.Errorf("火山方舟视觉理解报错(%s): %s", resp.Error.Code, resp.Error.Message)
+	}
+	if len(resp.Choices) == 0 || strings.TrimSpace(resp.Choices[0].Message.Content) == "" {
+		return model.VisualAnalysis{}, fmt.Errorf("视觉模型未返回有效分析内容")
+	}
+
+	text := strings.TrimSpace(resp.Choices[0].Message.Content)
+	var parsed model.VisualAnalysis
+	if err := json.Unmarshal([]byte(extractJSONBlock(text)), &parsed); err != nil {
+		return model.VisualAnalysis{
+			GestureTimeline:     text,
+			VisualPromptSnippet: text,
+		}, nil
+	}
+	return parsed, nil
+}
+
 func (c *ArkClient) RewriteScript(ctx context.Context, modelID, systemPrompt, transcript, toneNotes, extraInstruction string) (string, error) {
 	if strings.TrimSpace(systemPrompt) == "" {
 		systemPrompt = model.DefaultRewritePrompt

@@ -6,7 +6,7 @@ const (
 	DefaultArkBaseURL    = "https://ark.cn-beijing.volces.com/api/v3"
 	DefaultSpeechBaseURL = "https://openspeech.bytedance.com"
 	DefaultLLMModel      = "doubao-1-5-pro-32k-250115"
-	DefaultVisionModel   = "doubao-1-5-vision-pro-32k-250115"
+	DefaultVisionModel   = "doubao-seed-1-6-250615"
 	DefaultSeedanceModel = "doubao-seedance-2-0-mini-260615"
 	DefaultASRResourceID = "volc.seedasr.auc"
 	DefaultCloneResID    = "volc.megatts.voiceclone"
@@ -30,8 +30,19 @@ const (
 
 	DefaultTitlePrompt = `请根据口播文案生成 1 个高点击率抖音标题（20字以内，有情绪或悬念钩子）和 4-6 个精准热门话题标签。只输出合法 JSON：{"title":"...","hashtags":["#标签1","#标签2"]}`
 
+	DefaultVisualAnalysisPrompt = `你是资深短视频口播视觉导演。我会提供原参考视频按时间顺序抽取的关键帧图片（带时间戳）以及参考文案。
+请忽略原出镜人物的具体身份与长相，专注于提取可复用到新形象上的“镜头语言、动作表演与微表情节奏”，只输出合法 JSON：
+{
+  "scene_lighting": "光线氛围与构图特征（例如：室内自然侧光、人物居中偏上、浅景深暖调背景）",
+  "camera_movement": "景别与运镜/切镜节奏（例如：中近景固定机位，中段微推近景突出重点）",
+  "expression_style": "面部微表情变化特点（例如：开场挑眉发问、中段真诚微皱眉、结尾微笑肯定）",
+  "gesture_timeline": "按秒级时间轴拆解的动作表演脚本（例如：0-3秒：身体略微前倾，右手举起食指强调观点；3-6秒：微微摇头并自然摊手；6-10秒：身体回正，眼神直视镜头坚定点头收尾）",
+  "visual_prompt_snippet": "浓缩成一段可直接写入 Seedance 提示词的秒级画面与动作导演指令（80~150字）"
+}`
+
 	DefaultSeedancePrompt = `竖屏写实口播视频。人物外貌、服装与环境光影严格保持图片1的一致性；人声的音色声线严格采用音频1的音色质感；说话时的语气起伏、情绪张力、语速停顿节奏以及背景音乐氛围高度参考音频2。
 【语气与节奏】{{tone_directives}}；情绪基调：{{emotion}}；节奏停顿：{{pacing}}；肢体动作：{{gesture_cues}}。
+【画面与秒级动作分镜】{{visual_storyboard}}
 【口播台词】“{{script}}”
 【镜头与画质】{{camera_style}}，人物正对镜头自然讲述，口型与语音精准同步，自然室内光，真实皮肤纹理，画面稳定无文字水印。`
 )
@@ -64,6 +75,7 @@ type AppSetting struct {
 
 	// 默认提示词模板（支持不断优化保存）
 	ToneAnalysisPrompt     string `gorm:"type:text" json:"tone_analysis_prompt"`
+	VisualAnalysisPrompt   string `gorm:"type:text" json:"visual_analysis_prompt"`
 	RewritePrompt          string `gorm:"type:text" json:"rewrite_prompt"`
 	TitlePrompt            string `gorm:"type:text" json:"title_prompt"`
 	SeedancePromptTemplate string `gorm:"type:text" json:"seedance_prompt_template"`
@@ -121,11 +133,13 @@ type Task struct {
 	SourceAudioPath   string  `gorm:"size:512" json:"source_audio_path"`
 	SourceCoverPath   string  `gorm:"size:512" json:"source_cover_path"`
 
-	// 2. 转写与语气分析
-	Transcript       string `gorm:"type:text" json:"transcript"`
-	UtterancesJSON   string `gorm:"type:text" json:"utterances_json"`
-	ToneAnalysisJSON string `gorm:"type:text" json:"tone_analysis_json"`
-	ToneNotes        string `gorm:"type:text" json:"tone_notes"`
+	// 2. 转写、语气分析与视觉动作分镜拆解
+	Transcript         string `gorm:"type:text" json:"transcript"`
+	UtterancesJSON     string `gorm:"type:text" json:"utterances_json"`
+	ToneAnalysisJSON   string `gorm:"type:text" json:"tone_analysis_json"`
+	ToneNotes          string `gorm:"type:text" json:"tone_notes"`
+	VisualAnalysisJSON string `gorm:"type:text" json:"visual_analysis_json"`
+	VisualNotes        string `gorm:"type:text" json:"visual_notes"`
 
 	// 3. 洗稿与标题
 	RewritePromptUsed string `gorm:"type:text" json:"rewrite_prompt_used"`
@@ -207,6 +221,14 @@ type ToneAnalysis struct {
 	HookPattern            string  `json:"hook_pattern"`
 	GestureCues            string  `json:"gesture_cues"`
 	SeedanceToneDirectives string  `json:"seedance_tone_directives"`
+}
+
+type VisualAnalysis struct {
+	SceneLighting       string `json:"scene_lighting"`
+	CameraMovement      string `json:"camera_movement"`
+	ExpressionStyle     string `json:"expression_style"`
+	GestureTimeline     string `json:"gesture_timeline"`
+	VisualPromptSnippet string `json:"visual_prompt_snippet"`
 }
 
 type Utterance struct {

@@ -273,6 +273,8 @@ func (p *Pipeline) finishSourceMediaExtraction(ctx context.Context, task *model.
 	if task.Status != "failed" {
 		task.Status = "extracted"
 	}
+	// 顺带自动尝试视觉动作分镜拆解（非阻塞容错：若未配视觉模型或失败不影响视频提取成功）
+	_ = p.analyzeVisualIntoTask(ctx, task, setting)
 	_ = p.DB.Save(task).Error
 	p.DecorateTask(task)
 	return task, nil
@@ -371,6 +373,95 @@ func formatToneNotes(a model.ToneAnalysis) string {
 	}
 	if a.SeedanceToneDirectives != "" {
 		parts = append(parts, "导演指令："+a.SeedanceToneDirectives)
+	}
+	return strings.Join(parts, "\n")
+}
+
+// AnalyzeVisualStoryboard 使用 FFmpeg 抽原视频关键帧 + 豆包视觉大模型拆解秒级动作/运镜/表情分镜（替代上传真人原视频）。
+func (p *Pipeline) AnalyzeVisualStoryboard(ctx context.Context, taskID uint64) (*model.Task, error) {
+	var task model.Task
+	if err := p.DB.First(&task, taskID).Error; err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(task.SourceVideoPath) == "" {
+		return nil, fmt.Errorf("当前任务还没有原视频，请先解析抖音链接或上传参考视频")
+	}
+	setting, err := p.GetSetting()
+	if err != nil {
+		return nil, err
+	}
+	if err := p.analyzeVisualIntoTask(ctx, &task, setting); err != nil {
+		task.ErrorMessage = err.Error()
+		task.StepMessage = "原视频画面动作拆解失败"
+		_ = p.DB.Save(&task).Error
+		return nil, err
+	}
+	task.ErrorMessage = ""
+	task.StepMessage = "已完成原视频画面与秒级动作分镜拆解"
+	_ = p.DB.Save(&task).Error
+	p.DecorateTask(&task)
+	return &task, nil
+}
+
+func (p *Pipeline) analyzeVisualIntoTask(ctx context.Context, task *model.Task, setting model.AppSetting) error {
+	if strings.TrimSpace(task.SourceVideoPath) == "" {
+		return nil
+	}
+	ark, err := p.ArkClient(setting)
+	if err != nil || ark.APIKey == "" {
+		return fmt.Errorf("请先在系统配置填写火山方舟 API Key")
+	}
+	visionModel := strings.TrimSpace(setting.VisionModel)
+	if visionModel == "" {
+		visionModel = strings.TrimSpace(setting.LLMModel)
+	}
+	if visionModel == "" {
+		visionModel = model.DefaultVisionModel
+	}
+
+	task.StepMessage = "正在抽取原视频关键帧并用豆包视觉模型拆解动作分镜..."
+	_ = p.DB.Save(task).Error
+
+	kfDir := p.AbsPath(fmt.Sprintf("tasks/%d/keyframes", task.ID))
+	frames, err := p.Media.ExtractKeyframes(ctx, p.AbsPath(task.SourceVideoPath), kfDir, 8)
+	if err != nil {
+		return err
+	}
+	inputs := make([]volcengine.VideoKeyframeInput, 0, len(frames))
+	for _, f := range frames {
+		inputs = append(inputs, volcengine.VideoKeyframeInput{
+			TimeSec: f.TimeSec,
+			Path:    f.Path,
+		})
+	}
+
+	analysis, err := ark.AnalyzeVideoKeyframes(ctx, visionModel, setting.VisualAnalysisPrompt, inputs, task.SourceDurationSec, task.Transcript)
+	if err != nil {
+		return err
+	}
+	if b, err := json.Marshal(analysis); err == nil {
+		task.VisualAnalysisJSON = string(b)
+	}
+	task.VisualNotes = formatVisualNotes(analysis)
+	return nil
+}
+
+func formatVisualNotes(v model.VisualAnalysis) string {
+	parts := make([]string, 0, 5)
+	if v.SceneLighting != "" {
+		parts = append(parts, "构图与光线："+v.SceneLighting)
+	}
+	if v.CameraMovement != "" {
+		parts = append(parts, "景别与运镜："+v.CameraMovement)
+	}
+	if v.ExpressionStyle != "" {
+		parts = append(parts, "微表情风格："+v.ExpressionStyle)
+	}
+	if v.GestureTimeline != "" {
+		parts = append(parts, "秒级动作分镜："+v.GestureTimeline)
+	}
+	if v.VisualPromptSnippet != "" {
+		parts = append(parts, "视觉导演指令："+v.VisualPromptSnippet)
 	}
 	return strings.Join(parts, "\n")
 }
@@ -514,6 +605,21 @@ func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Tas
 		}
 	}
 
+	visualStoryboard := strings.TrimSpace(task.VisualNotes)
+	if visualStoryboard == "" && task.VisualAnalysisJSON != "" {
+		var va model.VisualAnalysis
+		if json.Unmarshal([]byte(task.VisualAnalysisJSON), &va) == nil {
+			if va.VisualPromptSnippet != "" {
+				visualStoryboard = va.VisualPromptSnippet
+			} else {
+				visualStoryboard = formatVisualNotes(va)
+			}
+		}
+	}
+	if visualStoryboard == "" {
+		visualStoryboard = "人物正对镜头自然讲述，配合语义适时点头与轻幅手势强调重点"
+	}
+
 	replacer := strings.NewReplacer(
 		"{{tone_directives}}", toneDirectives,
 		"{{emotion}}", emotion,
@@ -522,8 +628,14 @@ func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Tas
 		"{{camera_style}}", cameraStyle,
 		"{{script}}", script,
 		"{{voice_description}}", voiceDesc,
+		"{{visual_storyboard}}", visualStoryboard,
 	)
-	return replacer.Replace(tpl)
+	rendered := replacer.Replace(tpl)
+	// 兼容老数据库中未包含 {{visual_storyboard}} 占位符的已保存模板：若有视觉分镜结果则自动附带
+	if !strings.Contains(tpl, "{{visual_storyboard}}") && strings.TrimSpace(task.VisualNotes) != "" {
+		rendered = rendered + "\n【画面与秒级动作分镜】\n" + strings.TrimSpace(task.VisualNotes)
+	}
+	return rendered
 }
 
 // PlanSegments 按原视频语速和自然标点将长口播文案智能拆分为若干 ≤15 秒的片段，供预览微调与逐段生成。

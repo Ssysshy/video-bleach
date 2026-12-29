@@ -96,6 +96,7 @@ func (s *Server) Router() *gin.Engine {
 		api.POST("/tasks/:id/extract-douyin", s.extractDouyin)
 		api.POST("/tasks/:id/upload-source", s.uploadSourceVideo)
 		api.POST("/tasks/:id/transcribe", s.transcribeTask)
+		api.POST("/tasks/:id/analyze-visual", s.analyzeVisualTask)
 		api.POST("/tasks/:id/rewrite", s.rewriteTask)
 		api.POST("/tasks/:id/title-hashtags", s.titleHashtagsTask)
 		api.POST("/tasks/:id/build-prompt", s.buildSeedancePrompt)

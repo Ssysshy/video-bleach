@@ -292,6 +292,21 @@ export function Workbench(): ReactElement {
     }
   };
 
+  const handleAnalyzeVisual = async () => {
+    if (!task) return;
+    setBusyAction("analyze_visual");
+    try {
+      const updated = await write<TaskItem>(`/tasks/${task.id}/analyze-visual`, {});
+      setTask(updated);
+      setTasks((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      void message.success("原视频抽帧与秒级动作分镜拆解完成，点击「按模板重组」即可注入 Seedance 提示词");
+    } catch (err) {
+      void message.error(errorText(err));
+    } finally {
+      setBusyAction("");
+    }
+  };
+
   const handleRewrite = async () => {
     if (!task) return;
     await saveTaskFields({ transcript: task.transcript, tone_notes: task.tone_notes });
@@ -329,6 +344,7 @@ export function Workbench(): ReactElement {
     if (!task) return;
     await saveTaskFields({
       tone_notes: task.tone_notes,
+      visual_notes: task.visual_notes,
       rewritten_text: task.rewritten_text,
       camera_style: task.camera_style,
       voice_id: task.voice_id,
@@ -337,7 +353,7 @@ export function Workbench(): ReactElement {
     try {
       const res = await write<{ seedance_prompt: string }>(`/tasks/${task.id}/build-prompt`, {});
       patchTaskLocal({ seedance_prompt: res.seedance_prompt });
-      void message.success("已按模板与最新语气分析重新组装 Seedance 提示词");
+      void message.success("已按模板与最新语气/视觉动作分镜重新组装 Seedance 提示词");
     } catch (err) {
       void message.error(errorText(err));
     } finally {
@@ -351,6 +367,7 @@ export function Workbench(): ReactElement {
       rewritten_text: task.rewritten_text,
       transcript: task.transcript,
       tone_notes: task.tone_notes,
+      visual_notes: task.visual_notes,
       camera_style: task.camera_style,
       seedance_model: task.seedance_model,
       segment_duration_sec: task.segment_duration_sec,
@@ -709,6 +726,28 @@ export function Workbench(): ReactElement {
               value={task.tone_notes}
               onChange={(e) => patchTaskLocal({ tone_notes: e.target.value })}
               onBlur={() => void saveTaskFields({ tone_notes: task.tone_notes })}
+            />
+          </div>
+
+          <div className="section-block tone-box">
+            <div className="section-label">
+              <span>原视频画面与秒级动作分镜（替代真人视频直传）</span>
+              <Button
+                size="small"
+                type="link"
+                disabled={!task.source_video_url}
+                loading={busyAction === "analyze_visual"}
+                onClick={() => void handleAnalyzeVisual()}
+              >
+                AI 抽帧拆解动作
+              </Button>
+            </div>
+            <TextArea
+              rows={4}
+              placeholder="用 FFmpeg 抽原视频关键帧 + 豆包视觉大模型自动拆解构图光线、景别运镜、表情变化和秒级肢体动作（完全规避真人视频隐私风控，可手动修改）"
+              value={task.visual_notes}
+              onChange={(e) => patchTaskLocal({ visual_notes: e.target.value })}
+              onBlur={() => void saveTaskFields({ visual_notes: task.visual_notes })}
             />
           </div>
 

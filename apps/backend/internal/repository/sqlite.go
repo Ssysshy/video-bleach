@@ -42,6 +42,9 @@ func ensureDefaultSetting(db *gorm.DB) error {
 		return err
 	}
 	if count > 0 {
+		_ = db.Model(&model.AppSetting{}).
+			Where("id = ? AND (visual_analysis_prompt IS NULL OR visual_analysis_prompt = '')", 1).
+			Update("visual_analysis_prompt", model.DefaultVisualAnalysisPrompt).Error
 		return nil
 	}
 	setting := model.AppSetting{
@@ -55,6 +58,7 @@ func ensureDefaultSetting(db *gorm.DB) error {
 		CloneResourceID:        model.DefaultCloneResID,
 		TTSCluster:             model.DefaultTTSCluster,
 		ToneAnalysisPrompt:     model.DefaultToneAnalysisPrompt,
+		VisualAnalysisPrompt:   model.DefaultVisualAnalysisPrompt,
 		RewritePrompt:          model.DefaultRewritePrompt,
 		TitlePrompt:            model.DefaultTitlePrompt,
 		SeedancePromptTemplate: model.DefaultSeedancePrompt,

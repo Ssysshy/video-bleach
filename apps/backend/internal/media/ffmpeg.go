@@ -171,6 +171,67 @@ func (p *Processor) ExtractFrame(ctx context.Context, videoPath, imageOutPath st
 	)
 }
 
+type Keyframe struct {
+	TimeSec float64
+	Path    string
+}
+
+// ExtractKeyframes 按等距时间点从原视频抽取关键帧（缩小至最大宽 480px JPEG，供多模态视觉大模型分析动作与分镜）。
+func (p *Processor) ExtractKeyframes(ctx context.Context, videoPath, outDir string, maxFrames int) ([]Keyframe, error) {
+	if maxFrames <= 0 {
+		maxFrames = 8
+	}
+	info, err := p.Probe(ctx, videoPath)
+	if err != nil {
+		return nil, err
+	}
+	dur := info.DurationSec
+	if dur <= 0.5 {
+		dur = 3.0
+	}
+	count := maxFrames
+	if dur < float64(count)*1.2 {
+		count = int(math.Max(3, math.Floor(dur/1.2)))
+	}
+	if count > maxFrames {
+		count = maxFrames
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	frames := make([]Keyframe, 0, count)
+	start := math.Min(0.3, dur*0.05)
+	end := math.Max(start+0.2, dur-0.3)
+	step := 0.0
+	if count > 1 {
+		step = (end - start) / float64(count-1)
+	}
+	for i := 0; i < count; i++ {
+		ts := start + float64(i)*step
+		outPath := filepath.Join(outDir, fmt.Sprintf("kf_%02d.jpg", i+1))
+		if err := p.runFFmpeg(ctx,
+			"-y", "-hide_banner", "-loglevel", "error",
+			"-ss", fmt.Sprintf("%.2f", ts),
+			"-i", videoPath,
+			"-frames:v", "1",
+			"-vf", "scale='min(480,iw)':-2",
+			"-q:v", "4",
+			outPath,
+		); err != nil {
+			continue
+		}
+		frames = append(frames, Keyframe{
+			TimeSec: math.Round(ts*10) / 10,
+			Path:    outPath,
+		})
+	}
+	if len(frames) == 0 {
+		return nil, fmt.Errorf("未能从原视频抽取到有效关键帧")
+	}
+	return frames, nil
+}
+
 type AudioSegment struct {
 	Path        string
 	StartSec    float64

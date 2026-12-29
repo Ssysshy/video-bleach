@@ -69,6 +69,7 @@ func (s *Server) updateSettings(c *gin.Context) {
 		BackupParserURL        *string `json:"backup_parser_url"`
 		BackupParserKey        *string `json:"backup_parser_key"`
 		ToneAnalysisPrompt     *string `json:"tone_analysis_prompt"`
+		VisualAnalysisPrompt   *string `json:"visual_analysis_prompt"`
 		RewritePrompt          *string `json:"rewrite_prompt"`
 		TitlePrompt            *string `json:"title_prompt"`
 		SeedancePromptTemplate *string `json:"seedance_prompt_template"`
@@ -102,6 +103,7 @@ func (s *Server) updateSettings(c *gin.Context) {
 	assignStr(&m.PublicMediaBaseURL, req.PublicMediaBaseURL)
 	assignStr(&m.BackupParserURL, req.BackupParserURL)
 	assignStr(&m.ToneAnalysisPrompt, req.ToneAnalysisPrompt)
+	assignStr(&m.VisualAnalysisPrompt, req.VisualAnalysisPrompt)
 	assignStr(&m.RewritePrompt, req.RewritePrompt)
 	assignStr(&m.TitlePrompt, req.TitlePrompt)
 	assignStr(&m.SeedancePromptTemplate, req.SeedancePromptTemplate)

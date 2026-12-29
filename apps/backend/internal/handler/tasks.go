@@ -96,6 +96,7 @@ func (s *Server) updateTask(c *gin.Context) {
 		ShareText          *string  `json:"share_text"`
 		Transcript         *string  `json:"transcript"`
 		ToneNotes          *string  `json:"tone_notes"`
+		VisualNotes        *string  `json:"visual_notes"`
 		RewrittenText      *string  `json:"rewritten_text"`
 		GeneratedTitle     *string  `json:"generated_title"`
 		GeneratedHashtags  *string  `json:"generated_hashtags"`
@@ -135,6 +136,9 @@ func (s *Server) updateTask(c *gin.Context) {
 	}
 	if req.ToneNotes != nil {
 		task.ToneNotes = *req.ToneNotes
+	}
+	if req.VisualNotes != nil {
+		task.VisualNotes = *req.VisualNotes
 	}
 	if req.RewrittenText != nil {
 		task.RewrittenText = *req.RewrittenText
@@ -289,6 +293,19 @@ func (s *Server) transcribeTask(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 	task, err := s.Pipe.TranscribeAndAnalyze(c.Request.Context(), id, req.SkipASR)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, task)
+}
+
+func (s *Server) analyzeVisualTask(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid {
+		return
+	}
+	task, err := s.Pipe.AnalyzeVisualStoryboard(c.Request.Context(), id)
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
 		return

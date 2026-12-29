@@ -28,6 +28,7 @@ import {
   LLM_MODEL_PRESETS,
   SEEDANCE_MODEL_PRESETS,
   TTS_CLUSTER_PRESETS,
+  VISION_MODEL_PRESETS,
 } from "../model/presets";
 import type { AppSetting, Diagnostics } from "../model/types";
 
@@ -214,6 +215,16 @@ export function Settings(): ReactElement {
                 />
               </Form.Item>
               <Form.Item
+                name="vision_model"
+                label="原视频画面与动作拆解模型（多模态视觉理解，替代真人视频直传）"
+              >
+                <ModelComboBox
+                  presets={VISION_MODEL_PRESETS}
+                  remoteModels={remoteLLMModels}
+                  placeholder="下拉选择带视觉理解的模型，如 doubao-seed-1-6 / vision-pro"
+                />
+              </Form.Item>
+              <Form.Item
                 name="seedance_model"
                 label="Seedance 视频生成模型（可下拉选择，也可直接粘贴 ep-xxxx）"
               >
@@ -322,7 +333,7 @@ export function Settings(): ReactElement {
             type="info"
             showIcon
             style={{ marginBottom: 14 }}
-            message="Seedance 模板可用变量：{{tone_directives}}（导演语气指令）、{{emotion}}（情绪）、{{pacing}}（节奏停顿）、{{gesture_cues}}（肢体表情）、{{voice_description}}（音色描述）、{{camera_style}}（镜头风格）、{{script}}（洗稿后口播台词）"
+            message="Seedance 模板可用变量：{{tone_directives}}（语气指令）、{{emotion}}（情绪）、{{pacing}}（节奏停顿）、{{gesture_cues}}（肢体表情）、{{visual_storyboard}}（原视频抽帧拆解的秒级动作分镜）、{{voice_description}}（音色描述）、{{camera_style}}（镜头风格）、{{script}}（洗稿后台词）"
           />
           <Row gutter={16}>
             <Col xs={24} lg={12}>
@@ -330,6 +341,9 @@ export function Settings(): ReactElement {
                 <Input.TextArea rows={9} />
               </Form.Item>
               <Form.Item name="tone_analysis_prompt" label="原视频语气与节奏分析提示词">
+                <Input.TextArea rows={7} />
+              </Form.Item>
+              <Form.Item name="visual_analysis_prompt" label="原视频画面与秒级动作分镜拆解提示词">
                 <Input.TextArea rows={7} />
               </Form.Item>
             </Col>

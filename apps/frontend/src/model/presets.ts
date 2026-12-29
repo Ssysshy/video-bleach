@@ -32,6 +32,29 @@ export const LLM_MODEL_PRESETS: ModelPreset[] = [
   },
 ];
 
+export const VISION_MODEL_PRESETS: ModelPreset[] = [
+  {
+    value: "doubao-seed-1-6-250615",
+    label: "豆包 Seed 1.6（原生多模态 · 推荐抽帧拆动作）",
+    hint: "多模态推荐",
+  },
+  {
+    value: "doubao-1-5-vision-pro-32k-250115",
+    label: "豆包 1.5 Vision Pro 32K（专业视觉理解）",
+    hint: "视觉旗舰",
+  },
+  {
+    value: "doubao-1-5-thinking-vision-pro-250428",
+    label: "豆包 1.5 Thinking Vision Pro（深度视觉推理）",
+    hint: "深度拆镜",
+  },
+  {
+    value: "doubao-seed-2-1-lite",
+    label: "豆包 Seed 2.1 Lite（轻量多模态）",
+    hint: "轻量高速",
+  },
+];
+
 export const SEEDANCE_MODEL_PRESETS: ModelPreset[] = [
   {
     value: "doubao-seedance-2-0-mini-260615",

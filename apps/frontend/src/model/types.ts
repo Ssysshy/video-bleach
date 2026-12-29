@@ -12,6 +12,7 @@ export interface AppSetting {
   public_media_base_url: string;
   backup_parser_url: string;
   tone_analysis_prompt: string;
+  visual_analysis_prompt: string;
   rewrite_prompt: string;
   title_prompt: string;
   seedance_prompt_template: string;
@@ -88,6 +89,8 @@ export interface TaskItem {
   utterances_json: string;
   tone_analysis_json: string;
   tone_notes: string;
+  visual_analysis_json: string;
+  visual_notes: string;
 
   rewrite_prompt_used: string;
   rewritten_text: string;
