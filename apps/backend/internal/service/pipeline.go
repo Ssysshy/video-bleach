@@ -174,6 +174,43 @@ func (p *Pipeline) ExtractDouyin(ctx context.Context, taskID uint64, shareText s
 	if task.Title == "" || strings.HasPrefix(task.Title, "新洗稿任务") {
 		task.Title = truncateRunes(parsed.Title, 32)
 	}
+	if parsed.CoverURL != "" {
+		if err := p.Douyin.DownloadImage(ctx, parsed.CoverURL, p.AbsPath(coverRel)); err == nil {
+			task.SourceCoverPath = coverRel
+		}
+	}
+
+	// 纯图集配音作品：直接拉取作品原声/独立音轨，跳过视频下载
+	if parsed.IsAudioOnly {
+		task.StepMessage = fmt.Sprintf("检测到配音图文作品（%s），正在下载原声音轨...", parsed.CapturedBy)
+		_ = p.DB.Save(&task).Error
+		rawAudioRel := filepath.Join(taskDirRel, "source_raw.audio")
+		audioCandidates := append([]string{}, parsed.AudioURLs...)
+		audioCandidates = append(audioCandidates, parsed.MusicURLs...)
+		if err := p.Douyin.DownloadAudio(ctx, audioCandidates, p.AbsPath(rawAudioRel)); err != nil {
+			task.Status = "failed"
+			task.ErrorMessage = err.Error()
+			task.StepMessage = "下载作品原声失败"
+			_ = p.DB.Save(&task).Error
+			p.DecorateTask(&task)
+			return &task, err
+		}
+		defer os.Remove(p.AbsPath(rawAudioRel))
+		if err := p.Media.ExtractAudio(ctx, p.AbsPath(rawAudioRel), p.AbsPath(audioRel)); err != nil {
+			task.Status = "failed"
+			task.ErrorMessage = err.Error()
+			task.StepMessage = "转码作品原声失败"
+			_ = p.DB.Save(&task).Error
+			p.DecorateTask(&task)
+			return &task, err
+		}
+		task.SourceAudioPath = audioRel
+		if info, err := p.Media.Probe(ctx, p.AbsPath(audioRel)); err == nil && info.DurationSec > 0 {
+			task.SourceDurationSec = math.Round(info.DurationSec*10) / 10
+		}
+		return p.finishAudioOnlyExtraction(ctx, &task, setting, audioRel)
+	}
+
 	task.StepMessage = fmt.Sprintf("已通过%s捕获作品，正在下载视频...", parsed.CapturedBy)
 	_ = p.DB.Save(&task).Error
 
@@ -187,13 +224,73 @@ func (p *Pipeline) ExtractDouyin(ctx context.Context, taskID uint64, shareText s
 	}
 	task.SourceVideoPath = videoRel
 
-	if parsed.CoverURL != "" {
-		if err := p.Douyin.DownloadImage(ctx, parsed.CoverURL, p.AbsPath(coverRel)); err == nil {
-			task.SourceCoverPath = coverRel
-		}
+	// 4 级音画分离自动兜底：如果下载到的视频没有音轨，依次尝试 DASH 独立音轨 / play_addr 合并流 / music 原声并自动合流
+	if !p.Media.HasAudioStream(ctx, p.AbsPath(videoRel)) {
+		p.recoverSeparatedAudio(ctx, &task, parsed, taskDirRel, videoRel, audioRel)
 	}
 
 	return p.finishSourceMediaExtraction(ctx, &task, setting, videoRel, audioRel, coverRel)
+}
+
+func (p *Pipeline) recoverSeparatedAudio(ctx context.Context, task *model.Task, parsed *douyin.ParsedVideo, taskDirRel, videoRel, audioRel string) {
+	rawAudioAbs := p.AbsPath(filepath.Join(taskDirRel, "separated_audio.raw"))
+	defer os.Remove(rawAudioAbs)
+
+	attachAudio := func(sourceLabel string) bool {
+		if err := p.Media.ExtractAudio(ctx, rawAudioAbs, p.AbsPath(audioRel)); err != nil {
+			return false
+		}
+		task.SourceAudioPath = audioRel
+		// 顺带把画面与独立音轨无损合流回 source.mp4，保证右栏原视频播放也有声音
+		_ = p.Media.MuxVideoAndAudio(ctx, p.AbsPath(videoRel), p.AbsPath(audioRel), p.AbsPath(videoRel))
+		task.StepMessage = fmt.Sprintf("检测到音画分离，已通过%s自动补全并合并音轨", sourceLabel)
+		_ = p.DB.Save(task).Error
+		return true
+	}
+
+	// 兜底 1：DASH 独立音轨（video.bit_rate_audio）
+	if len(parsed.AudioURLs) > 0 {
+		task.StepMessage = "视频无内嵌音轨，正在拉取 DASH 独立音轨..."
+		_ = p.DB.Save(task).Error
+		if err := p.Douyin.DownloadAudio(ctx, parsed.AudioURLs, rawAudioAbs); err == nil && attachAudio("DASH 独立音轨") {
+			return
+		}
+	}
+
+	// 兜底 2：尝试 play_addr / play_addr_h264 合并流
+	if len(parsed.FallbackPlayURLs) > 0 {
+		task.StepMessage = "正在尝试切换至音画合并视频流..."
+		_ = p.DB.Save(task).Error
+		mergedTmp := p.AbsPath(filepath.Join(taskDirRel, "merged_fallback.mp4"))
+		if err := p.Douyin.DownloadVideo(ctx, parsed.FallbackPlayURLs, mergedTmp); err == nil {
+			if p.Media.HasAudioStream(ctx, mergedTmp) {
+				_ = os.Rename(mergedTmp, p.AbsPath(videoRel))
+				task.StepMessage = "已自动切换至带音轨的合并视频流"
+				_ = p.DB.Save(task).Error
+				return
+			}
+			_ = os.Remove(mergedTmp)
+		}
+	}
+
+	// 兜底 3：作品原声/配乐（music.play_url）
+	if len(parsed.MusicURLs) > 0 {
+		task.StepMessage = "正在拉取作品原声/配乐（music.play_url）..."
+		_ = p.DB.Save(task).Error
+		if err := p.Douyin.DownloadAudio(ctx, parsed.MusicURLs, rawAudioAbs); err == nil && attachAudio("作品原声/配乐") {
+			return
+		}
+	}
+}
+
+func (p *Pipeline) finishAudioOnlyExtraction(ctx context.Context, task *model.Task, setting model.AppSetting, audioRel string) (*model.Task, error) {
+	p.runAutoASRAndTone(ctx, task, setting, audioRel)
+	if task.Status != "failed" {
+		task.Status = "extracted"
+	}
+	_ = p.DB.Save(task).Error
+	p.DecorateTask(task)
+	return task, nil
 }
 
 // ExtractUploadedVideo 从用户本地上传的参考视频中抽离音轨，并自动尝试 ASR 与语气分析。
@@ -234,40 +331,28 @@ func (p *Pipeline) finishSourceMediaExtraction(ctx context.Context, task *model.
 		}
 	}
 
-	task.StepMessage = "正在通过 FFmpeg 抽离语音轨道..."
-	_ = p.DB.Save(task).Error
-	if err := p.Media.ExtractAudio(ctx, p.AbsPath(videoRel), p.AbsPath(audioRel)); err != nil {
-		task.Status = "failed"
-		task.ErrorMessage = err.Error()
-		task.StepMessage = "抽离音频失败"
+	// 如果前面音画分离兜底已经生成了 audioRel，直接复用；否则从视频抽离音轨（若原视频确实完全无声，不阻塞视觉拆解）
+	hasAudio := task.SourceAudioPath != ""
+	if !hasAudio && p.Media.HasAudioStream(ctx, p.AbsPath(videoRel)) {
+		task.StepMessage = "正在通过 FFmpeg 抽离语音轨道..."
 		_ = p.DB.Save(task).Error
-		p.DecorateTask(task)
-		return task, err
-	}
-	task.SourceAudioPath = audioRel
-
-	// 自动尝试 ASR + 语气分析（若尚未配置语音密钥，则保留视频和音轨成功状态，提示用户去配置或手动输入文案）
-	speechClient, _ := p.SpeechClient(setting)
-	if speechClient != nil && speechClient.HasASRCredentials() {
-		task.StepMessage = "正在调用火山语音识别转写文案..."
-		_ = p.DB.Save(task).Error
-		transcript, utterances, asrErr := speechClient.TranscribeFile(ctx, p.AbsPath(audioRel), p.PublicFileURL(setting, audioRel))
-		if asrErr != nil {
-			task.Status = "extracted"
-			task.StepMessage = "视频和音轨已提取，但语音转文字失败（可重试或手动修改）"
-			task.ErrorMessage = asrErr.Error()
+		if err := p.Media.ExtractAudio(ctx, p.AbsPath(videoRel), p.AbsPath(audioRel)); err != nil {
+			task.Status = "failed"
+			task.ErrorMessage = err.Error()
+			task.StepMessage = "抽离音频失败"
 			_ = p.DB.Save(task).Error
 			p.DecorateTask(task)
-			return task, nil
+			return task, err
 		}
-		task.Transcript = transcript
-		if uBytes, err := json.Marshal(utterances); err == nil {
-			task.UtterancesJSON = string(uBytes)
-		}
-		_ = p.analyzeToneIntoTask(ctx, task, setting, utterances)
+		task.SourceAudioPath = audioRel
+		hasAudio = true
+	}
+
+	if hasAudio {
+		p.runAutoASRAndTone(ctx, task, setting, task.SourceAudioPath)
 	} else {
 		task.Status = "extracted"
-		task.StepMessage = "视频和音轨已提取（尚未配置火山语音密钥，请在配置页填入后点击「语音转文字」，或直接粘贴原逐字稿）"
+		task.StepMessage = "视频已下载，但未检测到可用音轨（原视频可能无声），可直接粘贴逐字稿继续洗稿"
 	}
 
 	if task.Status != "failed" {
@@ -278,6 +363,29 @@ func (p *Pipeline) finishSourceMediaExtraction(ctx context.Context, task *model.
 	_ = p.DB.Save(task).Error
 	p.DecorateTask(task)
 	return task, nil
+}
+
+func (p *Pipeline) runAutoASRAndTone(ctx context.Context, task *model.Task, setting model.AppSetting, audioRel string) {
+	speechClient, _ := p.SpeechClient(setting)
+	if speechClient != nil && speechClient.HasASRCredentials() {
+		task.StepMessage = "正在调用火山语音识别转写文案..."
+		_ = p.DB.Save(task).Error
+		transcript, utterances, asrErr := speechClient.TranscribeFile(ctx, p.AbsPath(audioRel), p.PublicFileURL(setting, audioRel))
+		if asrErr != nil {
+			task.Status = "extracted"
+			task.StepMessage = "视频和音轨已提取，但语音转文字失败（可重试或手动修改）"
+			task.ErrorMessage = asrErr.Error()
+			return
+		}
+		task.Transcript = transcript
+		if uBytes, err := json.Marshal(utterances); err == nil {
+			task.UtterancesJSON = string(uBytes)
+		}
+		_ = p.analyzeToneIntoTask(ctx, task, setting, utterances)
+	} else {
+		task.Status = "extracted"
+		task.StepMessage = "视频和音轨已提取（尚未配置火山语音密钥，请在配置页填入后点击「语音转文字」，或直接粘贴原逐字稿）"
+	}
 }
 
 // TranscribeAndAnalyze 单独执行或重跑「语音转文字 + 语气节奏分析」。
@@ -913,6 +1021,9 @@ func (p *Pipeline) StartSeedanceGeneration(taskID uint64, overridePrompt, overri
 	if err := p.DB.First(&avatar, task.AvatarID).Error; err != nil {
 		return nil, fmt.Errorf("所选形象图片不存在")
 	}
+	if avatar.AssetStatus == "uploading" || avatar.AssetStatus == "processing" {
+		return nil, fmt.Errorf("所选形象正在上传/审核入库火山方舟人像库，请稍候片刻待状态变为「已入库」后再发起生成")
+	}
 
 	setting, err := p.GetSetting()
 	if err != nil {
@@ -1141,11 +1252,20 @@ func (p *Pipeline) executeSeedanceRun(taskID, runID uint64, setting model.AppSet
 	}
 
 	// 3. 准备原始高清形象图（图片1，始终锁定人物外貌与服装）
-	baseImgPath, baseImgPub := resolveInlineOrPublic(avatar.FilePath)
-	baseImageRef := volcengine.SeedanceImageRef{
-		Path:      baseImgPath,
-		PublicURL: baseImgPub,
-		Role:      "reference_image",
+	// 优先使用已入库火山方舟人像库的 asset://asset-xxxxxx 协议，绕过真人明文图片隐私/肖像拦截
+	var baseImageRef volcengine.SeedanceImageRef
+	if _, assetURI := NormalizeAssetURI(avatar.VolcAssetURI); assetURI != "" && (avatar.AssetStatus == "active" || avatar.AssetStatus == "") {
+		baseImageRef = volcengine.SeedanceImageRef{
+			PublicURL: assetURI,
+			Role:      "reference_image",
+		}
+	} else {
+		baseImgPath, baseImgPub := resolveInlineOrPublic(avatar.FilePath)
+		baseImageRef = volcengine.SeedanceImageRef{
+			Path:      baseImgPath,
+			PublicURL: baseImgPub,
+			Role:      "reference_image",
+		}
 	}
 
 	totalSegs := len(plans)

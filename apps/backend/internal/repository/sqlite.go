@@ -45,11 +45,22 @@ func ensureDefaultSetting(db *gorm.DB) error {
 		_ = db.Model(&model.AppSetting{}).
 			Where("id = ? AND (visual_analysis_prompt IS NULL OR visual_analysis_prompt = '')", 1).
 			Update("visual_analysis_prompt", model.DefaultVisualAnalysisPrompt).Error
+		_ = db.Model(&model.AppSetting{}).
+			Where("id = ? AND (ark_project_name IS NULL OR ark_project_name = '')", 1).
+			Update("ark_project_name", model.DefaultArkProjectName).Error
+		_ = db.Model(&model.AppSetting{}).
+			Where("id = ? AND (tos_region IS NULL OR tos_region = '')", 1).
+			Update("tos_region", model.DefaultTOSRegion).Error
+		_ = db.Model(&model.Avatar{}).
+			Where("asset_status IS NULL OR asset_status = ''").
+			Update("asset_status", "local_only").Error
 		return nil
 	}
 	setting := model.AppSetting{
 		ID:                     1,
 		ArkBaseURL:             model.DefaultArkBaseURL,
+		ArkProjectName:         model.DefaultArkProjectName,
+		TOSRegion:              model.DefaultTOSRegion,
 		LLMModel:               model.DefaultLLMModel,
 		VisionModel:            model.DefaultVisionModel,
 		SeedanceModel:          model.DefaultSeedanceModel,

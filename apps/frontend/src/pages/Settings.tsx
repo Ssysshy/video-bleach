@@ -15,6 +15,7 @@ import {
   ApiOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  CloudServerOutlined,
   CloudSyncOutlined,
   ExperimentOutlined,
   SaveOutlined,
@@ -39,6 +40,8 @@ export function Settings(): ReactElement {
   const [diag, setDiag] = useState<Diagnostics | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [testing, setTesting] = useState<boolean>(false);
+  const [testingTOS, setTestingTOS] = useState<boolean>(false);
+  const [testingAsset, setTestingAsset] = useState<boolean>(false);
   const [syncingModels, setSyncingModels] = useState<boolean>(false);
   const [remoteLLMModels, setRemoteLLMModels] = useState<string[]>([]);
   const [remoteSeedanceModels, setRemoteSeedanceModels] = useState<string[]>([]);
@@ -54,6 +57,8 @@ export function Settings(): ReactElement {
       form.setFieldsValue({
         ...s,
         ark_api_key: "",
+        volc_access_key: "",
+        volc_secret_key: "",
         speech_access_key: "",
         speech_api_key: "",
         backup_parser_key: "",
@@ -74,6 +79,8 @@ export function Settings(): ReactElement {
       setSetting(updated);
       form.setFieldsValue({
         ark_api_key: "",
+        volc_access_key: "",
+        volc_secret_key: "",
         speech_access_key: "",
         speech_api_key: "",
         backup_parser_key: "",
@@ -97,6 +104,53 @@ export function Settings(): ReactElement {
       void message.error(errorText(err));
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleTestTOS = async () => {
+    setTestingTOS(true);
+    try {
+      const res = await write<{
+        connected: boolean;
+        bucket: string;
+        region: string;
+        internal_endpoint: string;
+      }>("/settings/test-tos", {
+        volc_access_key: form.getFieldValue("volc_access_key") || "",
+        volc_secret_key: form.getFieldValue("volc_secret_key") || "",
+        tos_bucket: form.getFieldValue("tos_bucket") || "",
+        tos_region: form.getFieldValue("tos_region") || "",
+        tos_endpoint: form.getFieldValue("tos_endpoint") || "",
+      });
+      void message.success(
+        `TOS 私有桶「${res.bucket}」(${res.region}) 连通成功！方舟将通过 ${res.internal_endpoint} 拉取入库`,
+      );
+    } catch (err) {
+      void message.error(errorText(err));
+    } finally {
+      setTestingTOS(false);
+    }
+  };
+
+  const handleTestArkAsset = async () => {
+    setTestingAsset(true);
+    try {
+      const res = await write<{
+        connected: boolean;
+        project: string;
+        group_count: number;
+      }>("/settings/test-ark-asset", {
+        volc_access_key: form.getFieldValue("volc_access_key") || "",
+        volc_secret_key: form.getFieldValue("volc_secret_key") || "",
+        ark_project_name: form.getFieldValue("ark_project_name") || "",
+      });
+      void message.success(
+        `火山方舟资产库鉴权成功（项目 ${res.project}），当前共发现 ${res.group_count} 个人像资产组`,
+      );
+    } catch (err) {
+      void message.error(errorText(err));
+    } finally {
+      setTestingAsset(false);
     }
   };
 
@@ -146,6 +200,18 @@ export function Settings(): ReactElement {
               color={diag.has_ark_api_key ? "success" : "warning"}
             >
               火山方舟 API Key: {diag.has_ark_api_key ? "已配置" : "待填写"}
+            </Tag>
+            <Tag
+              icon={diag.has_volc_ak_sk ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
+              color={diag.has_volc_ak_sk ? "success" : "default"}
+            >
+              火山 IAM AK/SK（人像库）: {diag.has_volc_ak_sk ? "已配置" : "待填写"}
+            </Tag>
+            <Tag
+              icon={diag.tos_ready ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
+              color={diag.tos_ready ? "success" : "default"}
+            >
+              火山 TOS 中转桶: {diag.tos_ready ? "已就绪" : "待配置"}
             </Tag>
             <Tag
               icon={diag.has_speech_creds ? <CheckCircleOutlined /> : <CloseCircleOutlined />}
@@ -319,6 +385,85 @@ export function Settings(): ReactElement {
             </Card>
           </Col>
         </Row>
+
+        {/* 火山引擎 IAM AK/SK & TOS 对象存储（人像资产库全闭环） */}
+        <Card
+          title={
+            <Space>
+              <CloudServerOutlined /> 火山方舟人像资产库 & TOS 私有桶中转（免域名全闭环）
+            </Space>
+          }
+          extra={
+            <Space size={8}>
+              <Button size="small" loading={testingTOS} onClick={() => void handleTestTOS()}>
+                测试 TOS 连通
+              </Button>
+              <Button size="small" loading={testingAsset} onClick={() => void handleTestArkAsset()}>
+                测试资产库凭证
+              </Button>
+            </Space>
+          }
+          style={{ marginBottom: 16 }}
+        >
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 14 }}
+            message="配置说明：无需自定义域名或内网穿透！在火山引擎开通 TOS 对象存储并在「华北2（北京）」建一个私有桶，填写同一对 IAM AK/SK（具备 Ark 与 TOS 权限），即可在「形象管理」内直接扫码真人活体认证 + 上传图片自动经 TOS 内网预签名入库拿回 asset://asset-xxxxxx（入库后自动清理临时文件）。"
+          />
+          <Row gutter={16}>
+            <Col xs={24} lg={12}>
+              <Form.Item
+                name="volc_access_key"
+                label={`火山引擎 Access Key ID (AK)${setting?.has_volc_access_key ? `（已保存：${setting.volc_access_key_mask}，留空保持不变）` : ""}`}
+              >
+                <Input.Password placeholder="火山引擎「访问控制 -> 密钥管理」创建的 Access Key ID" />
+              </Form.Item>
+              <Form.Item
+                name="volc_secret_key"
+                label={`火山引擎 Secret Access Key (SK)${setting?.has_volc_secret_key ? `（已保存：${setting.volc_secret_key_mask}，留空保持不变）` : ""}`}
+              >
+                <Input.Password placeholder="对应的 Secret Access Key" />
+              </Form.Item>
+              <Form.Item
+                name="ark_project_name"
+                label="火山方舟项目名（ProjectName）"
+                extra="通常保持默认 default 即可，须与调用视频生成 API Key 所属的方舟项目一致。"
+              >
+                <Input placeholder="default" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} lg={12}>
+              <Form.Item
+                name="tos_bucket"
+                label="TOS 私有存储桶名称（Bucket）"
+                extra="仅需填桶名（如 my-video-bleach），不要带 https:// 或域名；建议建为私有读写权限。"
+              >
+                <Input placeholder="例如：video-bleach-assets" />
+              </Form.Item>
+              <Row gutter={12}>
+                <Col span={10}>
+                  <Form.Item
+                    name="tos_region"
+                    label="TOS 地域（Region）"
+                    extra="推荐 cn-beijing（与方舟同区免公网流量）"
+                  >
+                    <Input placeholder="cn-beijing" />
+                  </Form.Item>
+                </Col>
+                <Col span={14}>
+                  <Form.Item
+                    name="tos_endpoint"
+                    label="TOS Endpoint（可选，默认自动推导）"
+                    extra="留空自动使用 tos-<region>.volces.com 与北京内网 ivolces.com"
+                  >
+                    <Input placeholder="留空自动推导（tos-cn-beijing.volces.com）" />
+                  </Form.Item>
+                </Col>
+              </Row>
+            </Col>
+          </Row>
+        </Card>
 
         {/* 提示词模板中心 */}
         <Card

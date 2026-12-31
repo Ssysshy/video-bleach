@@ -71,12 +71,24 @@ func (s *Server) Router() *gin.Engine {
 		api.GET("/settings", s.getSettings)
 		api.PUT("/settings", s.updateSettings)
 		api.POST("/settings/test-ark", s.testArk)
+		api.POST("/settings/test-tos", s.testTOS)
+		api.POST("/settings/test-ark-asset", s.testArkAsset)
 		api.POST("/settings/ark-models", s.listArkModels)
 		api.GET("/system/diagnostics", s.diagnostics)
 
-		// 形象管理（数字人参考图）
+		// 火山方舟人像资产组与真人活体认证
+		api.GET("/ark-assets/groups", s.listArkAssetGroups)
+		api.POST("/ark-assets/groups", s.createArkAssetGroup)
+		api.POST("/ark-assets/validate-session", s.createVisualValidateSession)
+		api.GET("/ark-assets/validate-callback", s.visualValidateCallback)
+		api.POST("/ark-assets/validate-result", s.getVisualValidateResult)
+
+		// 形象管理（数字人参考图 & 火山资产库自动同步）
 		api.GET("/avatars", s.listAvatars)
 		api.POST("/avatars", s.uploadAvatar)
+		api.PUT("/avatars/:id", s.updateAvatar)
+		api.POST("/avatars/:id/sync-ark", s.syncAvatarArk)
+		api.POST("/avatars/:id/refresh-ark", s.refreshAvatarArk)
 		api.DELETE("/avatars/:id", s.deleteAvatar)
 
 		// 音色管理（上传干声、AI 分析音色、调用火山声音复刻）

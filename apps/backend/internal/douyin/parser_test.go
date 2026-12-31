@@ -57,3 +57,42 @@ func TestParseAwemeDetailJSON(t *testing.T) {
 		t.Fatalf("expected clean 720p url, got %+v", parsed.PlayURLs)
 	}
 }
+
+func TestParseSeparatedAudioAndMusic(t *testing.T) {
+	raw := `{
+		"aweme_detail": {
+			"aweme_id": "7489999999999999999",
+			"desc": "音画分离测试作品",
+			"author": {"nickname": "测试号"},
+			"music": {
+				"play_url": {"url_list": ["https://sf3-cdn-tos.douyinstatic.com/obj/music_orig.mp3"]}
+			},
+			"video": {
+				"duration": 18000,
+				"play_addr": {"url_list": ["https://v26-web.douyinvod.com/merged.mp4"]},
+				"bit_rate_audio": [
+					{
+						"audio_meta": {
+							"url_list": {
+								"main_url": "https://v26-web.douyinvod.com/dash_audio.m4a"
+							}
+						}
+					}
+				]
+			}
+		}
+	}`
+	parsed, err := ParseAwemeDetailJSON([]byte(raw), "test")
+	if err != nil {
+		t.Fatalf("ParseAwemeDetailJSON failed: %v", err)
+	}
+	if len(parsed.AudioURLs) == 0 || parsed.AudioURLs[0] != "https://v26-web.douyinvod.com/dash_audio.m4a" {
+		t.Fatalf("expected dash audio url, got %+v", parsed.AudioURLs)
+	}
+	if len(parsed.MusicURLs) == 0 || parsed.MusicURLs[0] != "https://sf3-cdn-tos.douyinstatic.com/obj/music_orig.mp3" {
+		t.Fatalf("expected music url, got %+v", parsed.MusicURLs)
+	}
+	if len(parsed.FallbackPlayURLs) == 0 || parsed.FallbackPlayURLs[0] != "https://v26-web.douyinvod.com/merged.mp4" {
+		t.Fatalf("expected merged fallback play url, got %+v", parsed.FallbackPlayURLs)
+	}
+}

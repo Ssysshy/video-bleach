@@ -102,6 +102,39 @@ func (p *Processor) Probe(ctx context.Context, path string) (ProbeInfo, error) {
 	return info, nil
 }
 
+// HasAudioStream 检测媒体文件是否包含有效音频轨。
+func (p *Processor) HasAudioStream(ctx context.Context, path string) bool {
+	info, err := p.Probe(ctx, path)
+	if err != nil {
+		return false
+	}
+	return info.Channels > 0 || info.SampleRate > 0
+}
+
+// MuxVideoAndAudio 将无声视频与独立音轨无损合并为带声音的完整 MP4（原地替换或写入新文件）。
+func (p *Processor) MuxVideoAndAudio(ctx context.Context, videoPath, audioPath, outPath string) error {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		return err
+	}
+	tmpOut := outPath + ".mux.mp4"
+	if err := p.runFFmpeg(ctx,
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", videoPath,
+		"-i", audioPath,
+		"-map", "0:v:0",
+		"-map", "1:a:0",
+		"-c:v", "copy",
+		"-c:a", "aac", "-b:a", "128k",
+		"-shortest",
+		"-movflags", "+faststart",
+		tmpOut,
+	); err != nil {
+		_ = os.Remove(tmpOut)
+		return err
+	}
+	return os.Rename(tmpOut, outPath)
+}
+
 // ExtractAudio 从视频中抽取 16kHz 单声道 MP3 音频，便于 ASR 与语气分析。
 func (p *Processor) ExtractAudio(ctx context.Context, videoPath, audioOutPath string) error {
 	if err := os.MkdirAll(filepath.Dir(audioOutPath), 0o755); err != nil {

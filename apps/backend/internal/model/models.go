@@ -3,8 +3,10 @@ package model
 import "time"
 
 const (
-	DefaultArkBaseURL    = "https://ark.cn-beijing.volces.com/api/v3"
-	DefaultSpeechBaseURL = "https://openspeech.bytedance.com"
+	DefaultArkBaseURL     = "https://ark.cn-beijing.volces.com/api/v3"
+	DefaultArkProjectName = "default"
+	DefaultTOSRegion      = "cn-beijing"
+	DefaultSpeechBaseURL  = "https://openspeech.bytedance.com"
 	DefaultLLMModel      = "doubao-1-5-pro-32k-250115"
 	DefaultVisionModel   = "doubao-seed-1-6-250615"
 	DefaultSeedanceModel = "doubao-seedance-2-0-mini-260615"
@@ -57,6 +59,14 @@ type AppSetting struct {
 	VisionModel   string `gorm:"size:128" json:"vision_model"`
 	SeedanceModel string `gorm:"size:128" json:"seedance_model"`
 
+	// 火山引擎 IAM AK/SK & TOS 对象存储（用于火山方舟真人/虚拟人像资产库控制面 API 及免域名图片中转）
+	VolcAccessKeyEnc string `gorm:"type:text" json:"-"`
+	VolcSecretKeyEnc string `gorm:"type:text" json:"-"`
+	ArkProjectName   string `gorm:"size:128" json:"ark_project_name"`
+	TOSBucket        string `gorm:"size:128" json:"tos_bucket"`
+	TOSRegion        string `gorm:"size:64" json:"tos_region"`
+	TOSEndpoint      string `gorm:"size:255" json:"tos_endpoint"`
+
 	// 火山语音开放平台（OpenSpeech）：ASR 录音识别、MegaTTS 声音复刻/合成
 	SpeechBaseURL      string `gorm:"size:255" json:"speech_base_url"`
 	SpeechAppID        string `gorm:"size:128" json:"speech_app_id"`
@@ -84,16 +94,24 @@ type AppSetting struct {
 }
 
 type Avatar struct {
-	ID          uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
-	Name        string    `gorm:"size:128;not null" json:"name"`
-	Description string    `gorm:"size:512" json:"description"`
-	FilePath    string    `gorm:"size:512;not null" json:"file_path"`
-	FileURL     string    `gorm:"-" json:"file_url"`
-	Width       int       `json:"width"`
-	Height      int       `json:"height"`
-	FileSize    int64     `json:"file_size"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID            uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	Name          string    `gorm:"size:128;not null" json:"name"`
+	Description   string    `gorm:"size:512" json:"description"`
+	FilePath      string    `gorm:"size:512;not null" json:"file_path"`
+	FileURL       string    `gorm:"-" json:"file_url"`
+	Width         int       `json:"width"`
+	Height        int       `json:"height"`
+	FileSize      int64     `json:"file_size"`
+	VolcGroupID   string    `gorm:"size:128" json:"volc_group_id"`
+	VolcGroupName string    `gorm:"size:128" json:"volc_group_name"`
+	VolcGroupType string    `gorm:"size:32" json:"volc_group_type"`
+	VolcAssetID   string    `gorm:"size:128" json:"volc_asset_id"`
+	VolcAssetURI  string    `gorm:"size:192" json:"volc_asset_uri"`
+	AssetStatus   string    `gorm:"size:32;default:local_only" json:"asset_status"` // local_only | uploading | processing | active | failed
+	AssetError    string    `gorm:"type:text" json:"asset_error"`
+	TOSObjectKey  string    `gorm:"size:512" json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type VoiceProfile struct {

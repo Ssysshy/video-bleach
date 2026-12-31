@@ -913,6 +913,18 @@ export function Workbench(): ReactElement {
           <div className="section-block">
             <div className="section-label">
               <span>选择形象参考图（来自「形象管理」）</span>
+              {selectedAvatar?.volc_asset_uri && selectedAvatar.asset_status === "active" && (
+                <Tag color="success" style={{ marginRight: 0 }}>
+                  已入库方舟 · {selectedAvatar.volc_asset_uri}
+                </Tag>
+              )}
+              {selectedAvatar &&
+                (selectedAvatar.asset_status === "uploading" ||
+                  selectedAvatar.asset_status === "processing") && (
+                  <Tag color="processing" style={{ marginRight: 0 }}>
+                    资产入库审核中...
+                  </Tag>
+                )}
             </div>
             <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
               <Select
@@ -922,7 +934,10 @@ export function Workbench(): ReactElement {
                 onChange={(val) => void saveTaskFields({ avatar_id: val })}
                 options={avatars.map((a) => ({
                   value: a.id,
-                  label: `${a.name} (${a.width}×${a.height})`,
+                  label:
+                    a.asset_status === "active" && a.volc_asset_uri
+                      ? `${a.name} (${a.width}×${a.height}) [已入库方舟]`
+                      : `${a.name} (${a.width}×${a.height})`,
                 }))}
               />
               {selectedAvatar && (

@@ -35,14 +35,18 @@ type VideoCandidate struct {
 }
 
 type ParsedVideo struct {
-	AwemeID     string           `json:"aweme_id"`
-	Title       string           `json:"title"`
-	Author      string           `json:"author"`
-	DurationSec float64          `json:"duration_sec"`
-	CoverURL    string           `json:"cover_url"`
-	PlayURLs    []string         `json:"play_urls"`
-	Candidates  []VideoCandidate `json:"candidates"`
-	CapturedBy  string           `json:"captured_by"`
+	AwemeID          string           `json:"aweme_id"`
+	Title            string           `json:"title"`
+	Author           string           `json:"author"`
+	DurationSec      float64          `json:"duration_sec"`
+	CoverURL         string           `json:"cover_url"`
+	PlayURLs         []string         `json:"play_urls"`
+	FallbackPlayURLs []string         `json:"fallback_play_urls"`
+	AudioURLs        []string         `json:"audio_urls"`
+	MusicURLs        []string         `json:"music_urls"`
+	IsAudioOnly      bool             `json:"is_audio_only"`
+	Candidates       []VideoCandidate `json:"candidates"`
+	CapturedBy       string           `json:"captured_by"`
 }
 
 func ExtractShareURL(text string) string {
@@ -128,9 +132,28 @@ func ParseAwemeDetailJSON(rawJSON []byte, capturedBy string) (*ParsedVideo, erro
 		}
 	}
 
+	musicURLs := extractMusicURLs(detail)
 	videoObj := asMap(detail["video"])
 	if videoObj == nil {
-		return nil, fmt.Errorf("该链接可能是纯图集，未找到视频流信息")
+		if len(musicURLs) > 0 {
+			durMs := firstInt64(detail, "duration")
+			if mObj := asMap(detail["music"]); mObj != nil && durMs <= 0 {
+				if sec := firstInt64(mObj, "duration"); sec > 0 {
+					durMs = sec * 1000
+				}
+			}
+			return &ParsedVideo{
+				AwemeID:     awemeID,
+				Title:       title,
+				Author:      author,
+				DurationSec: float64(durMs) / 1000.0,
+				CoverURL:    extractGalleryOrMusicCover(detail),
+				MusicURLs:   musicURLs,
+				IsAudioOnly: true,
+				CapturedBy:  capturedBy,
+			}, nil
+		}
+		return nil, fmt.Errorf("该链接可能是纯图集，未找到视频流或配音信息")
 	}
 
 	durationMs := firstInt64(videoObj, "duration")
@@ -139,8 +162,11 @@ func ParseAwemeDetailJSON(rawJSON []byte, capturedBy string) (*ParsedVideo, erro
 	}
 	coverURL := extractCoverURL(videoObj)
 	candidates := collectVideoCandidates(videoObj)
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("未从作品数据中提取到可用视频地址")
+	audioURLs := collectSeparateAudioURLs(videoObj)
+	fallbackPlayURLs := collectMergedPlayAddrURLs(videoObj)
+
+	if len(candidates) == 0 && len(audioURLs) == 0 && len(musicURLs) == 0 {
+		return nil, fmt.Errorf("未从作品数据中提取到可用视频或音频地址")
 	}
 
 	// 按清晰度/码率综合排序，同时过滤水印地址
@@ -155,19 +181,23 @@ func ParseAwemeDetailJSON(rawJSON []byte, capturedBy string) (*ParsedVideo, erro
 
 	// 洗稿场景优先选择 720p~1080p 中等码率的无水印流，兼顾清晰度和下载速度
 	playURLs := pickBestCleanURLs(candidates)
-	if len(playURLs) == 0 {
+	if len(playURLs) == 0 && len(audioURLs) == 0 && len(musicURLs) == 0 {
 		return nil, fmt.Errorf("未找到可用的无水印视频地址")
 	}
 
 	return &ParsedVideo{
-		AwemeID:     awemeID,
-		Title:       title,
-		Author:      author,
-		DurationSec: float64(durationMs) / 1000.0,
-		CoverURL:    coverURL,
-		PlayURLs:    playURLs,
-		Candidates:  candidates,
-		CapturedBy:  capturedBy,
+		AwemeID:          awemeID,
+		Title:            title,
+		Author:           author,
+		DurationSec:      float64(durationMs) / 1000.0,
+		CoverURL:         coverURL,
+		PlayURLs:         playURLs,
+		FallbackPlayURLs: fallbackPlayURLs,
+		AudioURLs:        audioURLs,
+		MusicURLs:        musicURLs,
+		IsAudioOnly:      len(playURLs) == 0,
+		Candidates:       candidates,
+		CapturedBy:       capturedBy,
 	}, nil
 }
 
@@ -265,6 +295,104 @@ func collectVideoCandidates(videoObj map[string]any) []VideoCandidate {
 			DurationMs: globalDur,
 			Source:     key,
 		})
+	}
+	return out
+}
+
+// collectMergedPlayAddrURLs 专门收集更可能是音画合并流（非 DASH 纯视频轨）的 play_addr 候选。
+func collectMergedPlayAddrURLs(videoObj map[string]any) []string {
+	var raw []string
+	for _, key := range []string{"play_addr", "playAddr", "play_addr_h264", "playAddrH264", "download_addr", "downloadAddr"} {
+		raw = append(raw, extractURLList(videoObj[key])...)
+	}
+	return filterCleanURLs(raw)
+}
+
+// collectSeparateAudioURLs 提取抖音 DASH 音画分离场景下的独立音轨（bit_rate_audio / audio_addr）。
+func collectSeparateAudioURLs(videoObj map[string]any) []string {
+	var raw []string
+	if audioList := asSlice(firstAny(videoObj, "bit_rate_audio", "bitRateAudio", "audio_list", "audioList")); len(audioList) > 0 {
+		for _, item := range audioList {
+			entry := asMap(item)
+			if entry == nil {
+				continue
+			}
+			if meta := asMap(firstAny(entry, "audio_meta", "audioMeta")); meta != nil {
+				raw = append(raw, extractURLList(firstAny(meta, "url_list", "urlList"))...)
+				if ul := asMap(firstAny(meta, "url_list", "urlList")); ul != nil {
+					for _, k := range []string{"main_url", "mainUrl", "backup_url", "backupUrl", "fallback_url", "fallbackUrl"} {
+						if u := firstString(ul, k); u != "" {
+							raw = append(raw, u)
+						}
+					}
+				}
+			}
+			raw = append(raw, extractURLList(firstAny(entry, "play_addr", "playAddr", "url_list", "urlList"))...)
+			if u := firstString(entry, "main_url", "backup_url", "url", "src"); u != "" {
+				raw = append(raw, u)
+			}
+		}
+	}
+	for _, key := range []string{"audio_addr", "audioAddr", "audio"} {
+		raw = append(raw, extractURLList(videoObj[key])...)
+	}
+	return normalizeHTTPSURLs(raw)
+}
+
+// extractMusicURLs 提取作品自带原声/配乐直链（music.play_url），兜底静音视频和图集配音。
+func extractMusicURLs(detail map[string]any) []string {
+	musicObj := asMap(firstAny(detail, "music", "musicInfo"))
+	if musicObj == nil {
+		return nil
+	}
+	var raw []string
+	for _, key := range []string{"play_url", "playUrl", "play_addr", "playAddr"} {
+		raw = append(raw, extractURLList(musicObj[key])...)
+	}
+	if u := firstString(musicObj, "url", "playUrl"); strings.HasPrefix(u, "http") {
+		raw = append(raw, u)
+	}
+	return normalizeHTTPSURLs(raw)
+}
+
+func extractGalleryOrMusicCover(detail map[string]any) string {
+	if imgs := asSlice(firstAny(detail, "images", "image_list", "imageList")); len(imgs) > 0 {
+		if firstImg := asMap(imgs[0]); firstImg != nil {
+			urls := extractURLList(firstImg)
+			if len(urls) > 0 {
+				return normalizeHTTPSURLs(urls)[0]
+			}
+		}
+	}
+	if mObj := asMap(firstAny(detail, "music", "musicInfo")); mObj != nil {
+		for _, k := range []string{"cover_large", "coverLarge", "cover_medium", "coverMedium"} {
+			if urls := normalizeHTTPSURLs(extractURLList(mObj[k])); len(urls) > 0 {
+				return urls[0]
+			}
+		}
+	}
+	return ""
+}
+
+func normalizeHTTPSURLs(urls []string) []string {
+	seen := make(map[string]struct{}, len(urls))
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if strings.HasPrefix(u, "http://") {
+			u = "https://" + strings.TrimPrefix(u, "http://")
+		}
+		if !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		if _, ok := seen[u]; ok {
+			continue
+		}
+		seen[u] = struct{}{}
+		out = append(out, u)
 	}
 	return out
 }

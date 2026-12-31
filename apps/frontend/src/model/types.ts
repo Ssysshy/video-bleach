@@ -1,6 +1,10 @@
 export interface AppSetting {
   id: number;
   ark_base_url: string;
+  ark_project_name: string;
+  tos_bucket: string;
+  tos_region: string;
+  tos_endpoint: string;
   llm_model: string;
   vision_model: string;
   seedance_model: string;
@@ -18,6 +22,10 @@ export interface AppSetting {
   seedance_prompt_template: string;
   has_ark_api_key: boolean;
   ark_api_key_mask: string;
+  has_volc_access_key: boolean;
+  volc_access_key_mask: string;
+  has_volc_secret_key: boolean;
+  volc_secret_key_mask: string;
   has_speech_access_key: boolean;
   speech_access_key_mask: string;
   has_speech_api_key: boolean;
@@ -34,8 +42,27 @@ export interface Diagnostics {
   chrome_path: string;
   data_dir: string;
   has_ark_api_key: boolean;
+  has_volc_ak_sk: boolean;
+  tos_ready: boolean;
   has_speech_creds: boolean;
   public_media_ready: boolean;
+}
+
+export interface ArkAssetGroup {
+  Id: string;
+  Name: string;
+  Description: string;
+  GroupType: string; // LivenessFace | AIGC | Public
+  ProjectName: string;
+  CreateTime?: string;
+  UpdateTime?: string;
+}
+
+export interface VisualValidateSession {
+  byted_token: string;
+  h5_link: string;
+  callback_url: string;
+  expires_in: number;
 }
 
 export interface AvatarItem {
@@ -47,6 +74,13 @@ export interface AvatarItem {
   width: number;
   height: number;
   file_size: number;
+  volc_group_id: string;
+  volc_group_name: string;
+  volc_group_type: string;
+  volc_asset_id: string;
+  volc_asset_uri: string;
+  asset_status: "local_only" | "uploading" | "processing" | "active" | "failed";
+  asset_error: string;
   created_at: string;
 }
 

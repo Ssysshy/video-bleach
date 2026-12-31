@@ -382,6 +382,80 @@ func (p *Parser) DownloadImage(ctx context.Context, rawURL, destPath string) err
 	return os.WriteFile(destPath, data, 0o644)
 }
 
+// DownloadAudio 依次尝试多个镜像下载独立音轨或原声配乐（自动拒收 HTML 风控错误页）。
+func (p *Parser) DownloadAudio(ctx context.Context, mirrors []string, destPath string) error {
+	if len(mirrors) == 0 {
+		return fmt.Errorf("没有可用的音频下载地址")
+	}
+	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+		return err
+	}
+	var lastErr error
+	for _, mirror := range mirrors {
+		if err := p.downloadSingleAudio(ctx, mirror, destPath); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return fmt.Errorf("所有音频镜像下载均失败: %w", lastErr)
+}
+
+func (p *Parser) downloadSingleAudio(ctx context.Context, rawURL, destPath string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", desktopUA)
+	req.Header.Set("Referer", "https://www.douyin.com/")
+
+	resp, err := p.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "text/html") || strings.Contains(ct, "application/json") {
+		return fmt.Errorf("返回了非音频内容(%s)", ct)
+	}
+
+	prefix := make([]byte, 64)
+	n, err := io.ReadFull(resp.Body, prefix)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("读取音频头失败: %w", err)
+	}
+	prefix = prefix[:n]
+	trimmedLower := strings.ToLower(strings.TrimSpace(string(prefix)))
+	if len(prefix) < 16 || strings.HasPrefix(trimmedLower, "<!doctype") || strings.HasPrefix(trimmedLower, "<html") {
+		return fmt.Errorf("响应内容不是有效音频文件")
+	}
+
+	tmpPath := destPath + ".part"
+	f, err := os.Create(tmpPath)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		f.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	if _, err := f.Write(prefix); err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, io.LimitReader(resp.Body, 128*1024*1024)); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, destPath)
+}
+
 func looksLikeMP4(prefix []byte) bool {
 	if len(prefix) < 12 {
 		return false
@@ -426,7 +500,7 @@ func buildPageProbeJS(awemeID string) string {
     }
     if (typeof val !== 'object') return null;
     try {
-      if (String(val.aweme_id || val.awemeId || '') === wanted && val.video) return val;
+      if (String(val.aweme_id || val.awemeId || '') === wanted && (val.video || val.images || val.music)) return val;
     } catch(e) {}
     if (Array.isArray(val)) {
       for (var i = 0; i < val.length; i++) {

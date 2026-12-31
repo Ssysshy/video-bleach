@@ -16,6 +16,10 @@ type settingView struct {
 	model.AppSetting
 	HasArkAPIKey       bool   `json:"has_ark_api_key"`
 	ArkAPIKeyMask      string `json:"ark_api_key_mask"`
+	HasVolcAccessKey   bool   `json:"has_volc_access_key"`
+	VolcAccessKeyMask  string `json:"volc_access_key_mask"`
+	HasVolcSecretKey   bool   `json:"has_volc_secret_key"`
+	VolcSecretKeyMask  string `json:"volc_secret_key_mask"`
 	HasSpeechAccessKey bool   `json:"has_speech_access_key"`
 	SpeechAccessMask   string `json:"speech_access_key_mask"`
 	HasSpeechAPIKey    bool   `json:"has_speech_api_key"`
@@ -26,6 +30,8 @@ type settingView struct {
 
 func (s *Server) buildSettingView(m model.AppSetting) settingView {
 	arkPlain, _ := s.Pipe.Secrets.Decrypt(m.ArkAPIKeyEnc)
+	volcAK, _ := s.Pipe.Secrets.Decrypt(m.VolcAccessKeyEnc)
+	volcSK, _ := s.Pipe.Secrets.Decrypt(m.VolcSecretKeyEnc)
 	speechTok, _ := s.Pipe.Secrets.Decrypt(m.SpeechAccessKeyEnc)
 	speechKey, _ := s.Pipe.Secrets.Decrypt(m.SpeechAPIKeyEnc)
 	backupKey, _ := s.Pipe.Secrets.Decrypt(m.BackupParserKeyEnc)
@@ -33,6 +39,10 @@ func (s *Server) buildSettingView(m model.AppSetting) settingView {
 		AppSetting:         m,
 		HasArkAPIKey:       arkPlain != "",
 		ArkAPIKeyMask:      service.MaskSecret(arkPlain),
+		HasVolcAccessKey:   volcAK != "",
+		VolcAccessKeyMask:  service.MaskSecret(volcAK),
+		HasVolcSecretKey:   volcSK != "",
+		VolcSecretKeyMask:  service.MaskSecret(volcSK),
 		HasSpeechAccessKey: speechTok != "",
 		SpeechAccessMask:   service.MaskSecret(speechTok),
 		HasSpeechAPIKey:    speechKey != "",
@@ -55,6 +65,12 @@ func (s *Server) updateSettings(c *gin.Context) {
 	var req struct {
 		ArkBaseURL             *string `json:"ark_base_url"`
 		ArkAPIKey              *string `json:"ark_api_key"`
+		VolcAccessKey          *string `json:"volc_access_key"`
+		VolcSecretKey          *string `json:"volc_secret_key"`
+		ArkProjectName         *string `json:"ark_project_name"`
+		TOSBucket              *string `json:"tos_bucket"`
+		TOSRegion              *string `json:"tos_region"`
+		TOSEndpoint            *string `json:"tos_endpoint"`
 		LLMModel               *string `json:"llm_model"`
 		VisionModel            *string `json:"vision_model"`
 		SeedanceModel          *string `json:"seedance_model"`
@@ -92,6 +108,10 @@ func (s *Server) updateSettings(c *gin.Context) {
 		}
 	}
 	assignStr(&m.ArkBaseURL, req.ArkBaseURL)
+	assignStr(&m.ArkProjectName, req.ArkProjectName)
+	assignStr(&m.TOSBucket, req.TOSBucket)
+	assignStr(&m.TOSRegion, req.TOSRegion)
+	assignStr(&m.TOSEndpoint, req.TOSEndpoint)
 	assignStr(&m.LLMModel, req.LLMModel)
 	assignStr(&m.VisionModel, req.VisionModel)
 	assignStr(&m.SeedanceModel, req.SeedanceModel)
@@ -130,6 +150,22 @@ func (s *Server) updateSettings(c *gin.Context) {
 	}
 	if err := updateSecret(&m.ArkAPIKeyEnc, req.ArkAPIKey); err != nil {
 		fail(c, http.StatusInternalServerError, "加密 Ark API Key 失败")
+		return
+	}
+	if req.VolcAccessKey != nil && strings.TrimSpace(*req.VolcAccessKey) != "__CLEAR__" {
+		cleaned := volcengine.SanitizeVolcCredential(*req.VolcAccessKey)
+		req.VolcAccessKey = &cleaned
+	}
+	if req.VolcSecretKey != nil && strings.TrimSpace(*req.VolcSecretKey) != "__CLEAR__" {
+		cleaned := volcengine.SanitizeVolcCredential(*req.VolcSecretKey)
+		req.VolcSecretKey = &cleaned
+	}
+	if err := updateSecret(&m.VolcAccessKeyEnc, req.VolcAccessKey); err != nil {
+		fail(c, http.StatusInternalServerError, "加密火山引擎 Access Key 失败")
+		return
+	}
+	if err := updateSecret(&m.VolcSecretKeyEnc, req.VolcSecretKey); err != nil {
+		fail(c, http.StatusInternalServerError, "加密火山引擎 Secret Key 失败")
 		return
 	}
 	if err := updateSecret(&m.SpeechAccessKeyEnc, req.SpeechAccessKey); err != nil {
@@ -240,6 +276,99 @@ func (s *Server) listArkModels(c *gin.Context) {
 	})
 }
 
+func (s *Server) testTOS(c *gin.Context) {
+	var req struct {
+		VolcAccessKey string `json:"volc_access_key"`
+		VolcSecretKey string `json:"volc_secret_key"`
+		TOSBucket     string `json:"tos_bucket"`
+		TOSRegion     string `json:"tos_region"`
+		TOSEndpoint   string `json:"tos_endpoint"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	m, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ak := strings.TrimSpace(req.VolcAccessKey)
+	if ak == "" {
+		ak, _ = s.Pipe.Secrets.Decrypt(m.VolcAccessKeyEnc)
+	}
+	sk := strings.TrimSpace(req.VolcSecretKey)
+	if sk == "" {
+		sk, _ = s.Pipe.Secrets.Decrypt(m.VolcSecretKeyEnc)
+	}
+	bucket := strings.TrimSpace(req.TOSBucket)
+	if bucket == "" {
+		bucket = m.TOSBucket
+	}
+	region := strings.TrimSpace(req.TOSRegion)
+	if region == "" {
+		region = m.TOSRegion
+	}
+	endpoint := strings.TrimSpace(req.TOSEndpoint)
+	if endpoint == "" {
+		endpoint = m.TOSEndpoint
+	}
+
+	client := volcengine.NewTOSClient(ak, sk, bucket, region, endpoint)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	if err := client.CheckBucket(ctx); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, gin.H{
+		"connected":         true,
+		"bucket":            client.Bucket,
+		"region":            client.Region,
+		"endpoint":          client.Endpoint,
+		"internal_endpoint": client.InternalEndpoint,
+	})
+}
+
+func (s *Server) testArkAsset(c *gin.Context) {
+	var req struct {
+		VolcAccessKey  string `json:"volc_access_key"`
+		VolcSecretKey  string `json:"volc_secret_key"`
+		ArkProjectName string `json:"ark_project_name"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	m, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ak := strings.TrimSpace(req.VolcAccessKey)
+	if ak == "" {
+		ak, _ = s.Pipe.Secrets.Decrypt(m.VolcAccessKeyEnc)
+	}
+	sk := strings.TrimSpace(req.VolcSecretKey)
+	if sk == "" {
+		sk, _ = s.Pipe.Secrets.Decrypt(m.VolcSecretKeyEnc)
+	}
+	project := strings.TrimSpace(req.ArkProjectName)
+	if project == "" {
+		project = m.ArkProjectName
+	}
+
+	client := volcengine.NewArkAssetClient(ak, sk, project)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	groups, err := client.ListAssetGroups(ctx)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, gin.H{
+		"connected":   true,
+		"project":     client.ProjectName,
+		"group_count": len(groups),
+	})
+}
+
 func (s *Server) diagnostics(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
@@ -254,6 +383,8 @@ func (s *Server) diagnostics(c *gin.Context) {
 		"chrome_path":        chromePath,
 		"data_dir":           s.Pipe.Cfg.DataDir,
 		"has_ark_api_key":    v.HasArkAPIKey,
+		"has_volc_ak_sk":     v.HasVolcAccessKey && v.HasVolcSecretKey,
+		"tos_ready":          v.HasVolcAccessKey && v.HasVolcSecretKey && strings.TrimSpace(m.TOSBucket) != "",
 		"has_speech_creds":   v.HasSpeechAPIKey || (m.SpeechAppID != "" && v.HasSpeechAccessKey),
 		"public_media_ready": strings.TrimSpace(m.PublicMediaBaseURL) != "",
 	})

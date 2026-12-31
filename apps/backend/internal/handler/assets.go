@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"context"
 	"fmt"
+	"html"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -49,6 +51,12 @@ func (s *Server) uploadAvatar(c *gin.Context) {
 		name = strings.TrimSuffix(file.Filename, ext)
 	}
 	desc := strings.TrimSpace(c.PostForm("description"))
+	groupID := strings.TrimSpace(c.PostForm("volc_group_id"))
+	groupName := strings.TrimSpace(c.PostForm("volc_group_name"))
+	groupType := strings.TrimSpace(c.PostForm("volc_group_type"))
+	manualAssetURI := strings.TrimSpace(c.PostForm("volc_asset_uri"))
+	autoSyncStr := strings.ToLower(strings.TrimSpace(c.PostForm("auto_sync")))
+	autoSync := autoSyncStr == "true" || autoSyncStr == "1"
 
 	if _, err := service.EnsureSubdir(s.Pipe.Cfg.DataDir, "avatars"); err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
@@ -88,19 +96,138 @@ func (s *Server) uploadAvatar(c *gin.Context) {
 		return
 	}
 
+	assetID, assetURI := service.NormalizeAssetURI(manualAssetURI)
+	assetStatus := "local_only"
+	if assetURI != "" {
+		assetStatus = "active"
+	}
+
 	avatar := model.Avatar{
-		Name:        name,
-		Description: desc,
-		FilePath:    rel,
-		Width:       width,
-		Height:      height,
-		FileSize:    file.Size,
+		Name:          name,
+		Description:   desc,
+		FilePath:      rel,
+		Width:         width,
+		Height:        height,
+		FileSize:      file.Size,
+		VolcGroupID:   groupID,
+		VolcGroupName: groupName,
+		VolcGroupType: groupType,
+		VolcAssetID:   assetID,
+		VolcAssetURI:  assetURI,
+		AssetStatus:   assetStatus,
 	}
 	if err := s.Pipe.DB.Create(&avatar).Error; err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	if autoSync && groupID != "" && assetURI == "" {
+		synced, syncErr := s.Pipe.StartAvatarArkSync(avatar.ID, groupID, groupName, groupType)
+		if syncErr != nil {
+			avatar.AssetStatus = "failed"
+			avatar.AssetError = syncErr.Error()
+			_ = s.Pipe.DB.Save(&avatar).Error
+			s.Pipe.DecorateAvatar(&avatar)
+			ok(c, avatar)
+			return
+		}
+		ok(c, synced)
+		return
+	}
+
 	s.Pipe.DecorateAvatar(&avatar)
+	ok(c, avatar)
+}
+
+func (s *Server) updateAvatar(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid {
+		return
+	}
+	var avatar model.Avatar
+	if err := s.Pipe.DB.First(&avatar, id).Error; err != nil {
+		fail(c, http.StatusNotFound, "形象不存在")
+		return
+	}
+	var req struct {
+		Name          *string `json:"name"`
+		Description   *string `json:"description"`
+		VolcGroupID   *string `json:"volc_group_id"`
+		VolcGroupName *string `json:"volc_group_name"`
+		VolcGroupType *string `json:"volc_group_type"`
+		VolcAssetURI  *string `json:"volc_asset_uri"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+		avatar.Name = strings.TrimSpace(*req.Name)
+	}
+	if req.Description != nil {
+		avatar.Description = strings.TrimSpace(*req.Description)
+	}
+	if req.VolcGroupID != nil {
+		avatar.VolcGroupID = strings.TrimSpace(*req.VolcGroupID)
+	}
+	if req.VolcGroupName != nil {
+		avatar.VolcGroupName = strings.TrimSpace(*req.VolcGroupName)
+	}
+	if req.VolcGroupType != nil {
+		avatar.VolcGroupType = strings.TrimSpace(*req.VolcGroupType)
+	}
+	if req.VolcAssetURI != nil {
+		assetID, assetURI := service.NormalizeAssetURI(*req.VolcAssetURI)
+		avatar.VolcAssetID = assetID
+		avatar.VolcAssetURI = assetURI
+		if assetURI != "" {
+			avatar.AssetStatus = "active"
+			avatar.AssetError = ""
+		} else {
+			avatar.AssetStatus = "local_only"
+			avatar.AssetError = ""
+		}
+	}
+	if err := s.Pipe.DB.Save(&avatar).Error; err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.Pipe.DecorateAvatar(&avatar)
+	ok(c, avatar)
+}
+
+func (s *Server) syncAvatarArk(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid {
+		return
+	}
+	var req struct {
+		VolcGroupID   string `json:"volc_group_id"`
+		VolcGroupName string `json:"volc_group_name"`
+		VolcGroupType string `json:"volc_group_type"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	avatar, err := s.Pipe.StartAvatarArkSync(id, req.VolcGroupID, req.VolcGroupName, req.VolcGroupType)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, avatar)
+}
+
+func (s *Server) refreshAvatarArk(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	avatar, err := s.Pipe.RefreshAvatarAssetStatus(ctx, id)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
 	ok(c, avatar)
 }
 
@@ -114,12 +241,210 @@ func (s *Server) deleteAvatar(c *gin.Context) {
 		fail(c, http.StatusNotFound, "形象不存在")
 		return
 	}
+
+	deleteRemote := strings.EqualFold(c.Query("delete_remote"), "true") || c.Query("delete_remote") == "1"
+	if setting, err := s.Pipe.GetSetting(); err == nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		defer cancel()
+		if avatar.TOSObjectKey != "" {
+			if tosClient, tErr := s.Pipe.TOSClient(setting); tErr == nil {
+				_ = tosClient.DeleteObject(ctx, avatar.TOSObjectKey)
+			}
+		}
+		if deleteRemote && avatar.VolcAssetID != "" {
+			if arkAsset, aErr := s.Pipe.ArkAssetClient(setting); aErr == nil {
+				_ = arkAsset.DeleteAsset(ctx, avatar.VolcAssetID)
+			}
+		}
+	}
+
 	_ = os.Remove(s.Pipe.AbsPath(avatar.FilePath))
 	if err := s.Pipe.DB.Delete(&avatar).Error; err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
 	ok(c, gin.H{"deleted": id})
+}
+
+func (s *Server) listArkAssetGroups(c *gin.Context) {
+	setting, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	arkAsset, err := s.Pipe.ArkAssetClient(setting)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	groups, err := arkAsset.ListAssetGroups(ctx)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, groups)
+}
+
+func (s *Server) createArkAssetGroup(c *gin.Context) {
+	var req struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		GroupType   string `json:"group_type"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	setting, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	arkAsset, err := s.Pipe.ArkAssetClient(setting)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	groupType := strings.TrimSpace(req.GroupType)
+	if groupType == "" {
+		groupType = "AIGC"
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	id, err := arkAsset.CreateAssetGroup(ctx, req.Name, req.Description, groupType)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, gin.H{
+		"Id":          id,
+		"Name":        strings.TrimSpace(req.Name),
+		"Description": strings.TrimSpace(req.Description),
+		"GroupType":   groupType,
+		"ProjectName": arkAsset.ProjectName,
+	})
+}
+
+func (s *Server) createVisualValidateSession(c *gin.Context) {
+	var req struct {
+		CallbackURL string `json:"callback_url"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	setting, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	arkAsset, err := s.Pipe.ArkAssetClient(setting)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	callbackURL := strings.TrimSpace(req.CallbackURL)
+	if callbackURL == "" {
+		if pub := strings.TrimRight(strings.TrimSpace(setting.PublicMediaBaseURL), "/"); strings.HasPrefix(pub, "https://") {
+			callbackURL = pub + "/api/v1/ark-assets/validate-callback"
+		} else {
+			callbackURL = "https://www.volcengine.com"
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	sess, err := arkAsset.CreateVisualValidateSession(ctx, callbackURL)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok(c, gin.H{
+		"byted_token":  sess.BytedToken,
+		"h5_link":      sess.H5Link,
+		"callback_url": sess.CallbackURL,
+		"expires_in":   180,
+	})
+}
+
+func (s *Server) visualValidateCallback(c *gin.Context) {
+	token := strings.TrimSpace(c.Query("bytedToken"))
+	resultCode := strings.TrimSpace(c.Query("resultCode"))
+	if token != "" {
+		service.RecordValidateCallback(token, resultCode)
+	}
+	passed := resultCode == "10000"
+	title := "真人活体认证已完成"
+	desc := "请返回电脑端「形象管理」页面，点击「我已完成刷脸认证，获取资产组」即可完成绑定。"
+	color := "#1b8a7d"
+	if resultCode != "" && !passed {
+		title = "真人认证未通过"
+		desc = fmt.Sprintf("返回状态码：%s。请返回电脑端重新生成认证二维码后再试。", html.EscapeString(resultCode))
+		color = "#cf1322"
+	}
+	page := fmt.Sprintf(`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>%s</title>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;background:#f2f6f6;margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;}
+.box{background:#fff;border-radius:16px;padding:28px 24px;max-width:380px;width:100%%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.08);}
+h2{margin:0 0 12px;color:%s;font-size:20px;}p{margin:0;color:#4a5d5b;line-height:1.6;font-size:14px;}</style>
+</head><body><div class="box"><h2>%s</h2><p>%s</p></div></body></html>`, title, color, title, desc)
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(page))
+}
+
+func (s *Server) getVisualValidateResult(c *gin.Context) {
+	var req struct {
+		BytedToken  string `json:"byted_token"`
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	token := strings.TrimSpace(req.BytedToken)
+	if token == "" {
+		fail(c, http.StatusBadRequest, "缺少 byted_token")
+		return
+	}
+	if code, received := service.GetValidateCallback(token); received && code != "" && code != "10000" {
+		fail(c, http.StatusBadRequest, fmt.Sprintf("手机端活体认证未通过（resultCode=%s），请重新生成二维码后再试", code))
+		return
+	}
+
+	setting, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	arkAsset, err := s.Pipe.ArkAssetClient(setting)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	groupID, err := arkAsset.GetVisualValidateResult(ctx, token)
+	if err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	groupName := strings.TrimSpace(req.Name)
+	groupDesc := strings.TrimSpace(req.Description)
+	if groupName != "" || groupDesc != "" {
+		_ = arkAsset.UpdateAssetGroup(ctx, groupID, groupName, groupDesc)
+	}
+
+	ok(c, gin.H{
+		"Id":          groupID,
+		"Name":        groupName,
+		"Description": groupDesc,
+		"GroupType":   "LivenessFace",
+		"ProjectName": arkAsset.ProjectName,
+	})
 }
 
 func (s *Server) listVoices(c *gin.Context) {
