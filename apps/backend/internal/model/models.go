@@ -14,6 +14,9 @@ const (
 	DefaultCloneResID    = "volc.megatts.voiceclone"
 	DefaultTTSCluster    = "volc_icl"
 
+	TaskModeBleach = "bleach" // 洗稿模式：抖音链接/原视频 -> 语音转文字 -> 洗稿 -> 文字描述动作 + 背景图
+	TaskModeSwap   = "swap"   // 换人物模式：本地上传白模视频(视频1) + 手动编写剧本 + 可选背景图(图片2)
+
 	DefaultToneAnalysisPrompt = `你是资深短视频口播导演兼语音语气分析师。请根据提供的原视频逐字稿与语速节奏数据，精准拆解原博主的说话风格，只输出合法 JSON，字段包括：
 {
   "emotion": "核心情绪基调（例如：真诚共情、犀利反问、轻松幽默、紧迫干货）",
@@ -32,7 +35,8 @@ const (
 
 	DefaultTitlePrompt = `请根据口播文案生成 1 个高点击率抖音标题（20字以内，有情绪或悬念钩子）和 4-6 个精准热门话题标签。只输出合法 JSON：{"title":"...","hashtags":["#标签1","#标签2"]}`
 
-	DefaultVisualAnalysisPrompt = `你是资深短视频口播视觉导演。我会提供原参考视频按时间顺序抽取的关键帧图片（带时间戳）以及参考文案。
+	// LegacyDefaultVisualAnalysisPrompt 与 LegacyDefaultSeedancePrompt 用于平滑迁移旧版默认模板。
+	LegacyDefaultVisualAnalysisPrompt = `你是资深短视频口播视觉导演。我会提供原参考视频按时间顺序抽取的关键帧图片（带时间戳）以及参考文案。
 请忽略原出镜人物的具体身份与长相，专注于提取可复用到新形象上的“镜头语言、动作表演与微表情节奏”，只输出合法 JSON：
 {
   "scene_lighting": "光线氛围与构图特征（例如：室内自然侧光、人物居中偏上、浅景深暖调背景）",
@@ -42,11 +46,33 @@ const (
   "visual_prompt_snippet": "浓缩成一段可直接写入 Seedance 提示词的秒级画面与动作导演指令（80~150字）"
 }`
 
-	DefaultSeedancePrompt = `竖屏写实口播视频。人物外貌、服装与环境光影严格保持图片1的一致性；人声的音色声线严格采用音频1的音色质感；说话时的语气起伏、情绪张力、语速停顿节奏以及背景音乐氛围高度参考音频2。
+	LegacyDefaultSeedancePrompt = `竖屏写实口播视频。人物外貌、服装与环境光影严格保持图片1的一致性；人声的音色声线严格采用音频1的音色质感；说话时的语气起伏、情绪张力、语速停顿节奏以及背景音乐氛围高度参考音频2。
 【语气与节奏】{{tone_directives}}；情绪基调：{{emotion}}；节奏停顿：{{pacing}}；肢体动作：{{gesture_cues}}。
 【画面与秒级动作分镜】{{visual_storyboard}}
 【口播台词】“{{script}}”
 【镜头与画质】{{camera_style}}，人物正对镜头自然讲述，口型与语音精准同步，自然室内光，真实皮肤纹理，画面稳定无文字水印。`
+
+	DefaultVisualAnalysisPrompt = `你是资深短视频口播视觉导演。我会提供原参考视频按时间顺序抽取的关键帧图片（带时间戳）以及参考文案。
+因真人肖像与场景版权要求，请严格忽略原出镜人物的具体身份、长相、服装以及原视频的具体背景环境（新视频的人物形象由图片1提供，背景场景由图片2提供），仅专注于以纯文字方式提取可复用的“构图景别、运镜节奏、肢体手势动作与面部微表情变化”，只输出合法 JSON：
+{
+  "scene_lighting": "人物构图位置与打光氛围建议（请勿描述原视频的具体背景物体，例如：人物居中偏上半身构图、面部柔和侧光与环境光自然融合）",
+  "camera_movement": "景别与运镜/切镜节奏（例如：中近景固定机位，中段微推近景突出重点）",
+  "expression_style": "面部微表情变化特点（例如：开场挑眉发问、中段真诚微皱眉、结尾微笑肯定）",
+  "gesture_timeline": "按秒级时间轴拆解的动作表演脚本（例如：0-3秒：身体略微前倾，右手举起食指强调观点；3-6秒：微微摇头并自然摊手；6-10秒：身体回正，眼神直视镜头坚定点头收尾）",
+  "visual_prompt_snippet": "浓缩成一段可直接写入 Seedance 提示词的纯文字秒级动作、表情与运镜导演指令（80~150字，不含原人物外貌与原场景背景描述）"
+}`
+
+	DefaultSeedancePrompt = `竖屏写实口播视频。出镜人物的外貌、五官、发型与服装严格保持图片1的一致性；{{background_directive}}；人声的音色声线严格采用音频1的音色质感；说话时的语气起伏、情绪张力、语速停顿节奏以及背景音乐氛围高度参考音频2。
+【人物与动作表演】全程仅依据下方文字动作分镜与情绪指令自然演绎表情、手势与肢体语言，动作松弛真实、贴合口播语义。
+【语气与节奏】{{tone_directives}}；情绪基调：{{emotion}}；节奏停顿：{{pacing}}；肢体动作：{{gesture_cues}}。
+【画面与秒级动作分镜】{{visual_storyboard}}
+【口播台词】“{{script}}”
+【镜头与画质】{{camera_style}}，人物正对镜头自然讲述，口型与语音精准同步，人物受光与背景环境光影自然融合无抠图感，真实皮肤纹理，画面稳定无文字水印。`
+
+	DefaultSwapSeedancePrompt = `竖屏写实视频。将视频1中的白模主体精准替换为图片1的人物形象，人物的外貌、五官、发型与服装严格保持图片1的一致性；人物的动作姿态、手势节奏、身体走位、景别变化与镜头运镜轨迹严格参考视频1；{{background_directive}}；人声的音色声线严格采用音频1的音色质感。
+【情绪与语气】{{tone_directives}}
+【口播台词】“{{script}}”
+【镜头与画质】{{camera_style}}，人物口型与语音精准同步，真实皮肤与衣料质感，人物受光与场景环境光影自然融合无抠图感，画面稳定流畅无文字水印。`
 )
 
 type AppSetting struct {
@@ -84,11 +110,12 @@ type AppSetting struct {
 	BackupParserKeyEnc string `gorm:"type:text" json:"-"`
 
 	// 默认提示词模板（支持不断优化保存）
-	ToneAnalysisPrompt     string `gorm:"type:text" json:"tone_analysis_prompt"`
-	VisualAnalysisPrompt   string `gorm:"type:text" json:"visual_analysis_prompt"`
-	RewritePrompt          string `gorm:"type:text" json:"rewrite_prompt"`
-	TitlePrompt            string `gorm:"type:text" json:"title_prompt"`
-	SeedancePromptTemplate string `gorm:"type:text" json:"seedance_prompt_template"`
+	ToneAnalysisPrompt         string `gorm:"type:text" json:"tone_analysis_prompt"`
+	VisualAnalysisPrompt       string `gorm:"type:text" json:"visual_analysis_prompt"`
+	RewritePrompt              string `gorm:"type:text" json:"rewrite_prompt"`
+	TitlePrompt                string `gorm:"type:text" json:"title_prompt"`
+	SeedancePromptTemplate     string `gorm:"type:text" json:"seedance_prompt_template"`
+	SwapSeedancePromptTemplate string `gorm:"type:text" json:"swap_seedance_prompt_template"`
 
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -134,6 +161,7 @@ type VoiceProfile struct {
 
 type Task struct {
 	ID           uint64 `gorm:"primaryKey;autoIncrement" json:"id"`
+	Mode         string `gorm:"size:32;default:bleach;index" json:"mode"` // bleach | swap
 	Title        string `gorm:"size:255" json:"title"`
 	Status       string `gorm:"size:32;default:draft;index" json:"status"`
 	StepMessage  string `gorm:"size:512" json:"step_message"`
@@ -172,8 +200,9 @@ type Task struct {
 	GeneratedAudioPath        string  `gorm:"size:512" json:"generated_audio_path"`
 	GeneratedAudioDurationSec float64 `json:"generated_audio_duration_sec"`
 
-	// 5. 形象与 Seedance 视频生成
+	// 5. 形象、背景参考图与 Seedance 视频生成
 	AvatarID            uint64 `json:"avatar_id"`
+	BackgroundImagePath string `gorm:"size:512" json:"background_image_path"`
 	SeedanceModel       string `gorm:"size:128" json:"seedance_model"`
 	SeedancePrompt      string `gorm:"type:text" json:"seedance_prompt"`
 	CameraStyle         string `gorm:"size:255" json:"camera_style"`
@@ -198,12 +227,13 @@ type Task struct {
 	FinalVideoPath   string  `gorm:"size:512" json:"final_video_path"`
 
 	// 动态拼接的访问 URL
-	SourceVideoURL    string `gorm:"-" json:"source_video_url"`
-	SourceAudioURL    string `gorm:"-" json:"source_audio_url"`
-	SourceCoverURL    string `gorm:"-" json:"source_cover_url"`
-	GeneratedAudioURL string `gorm:"-" json:"generated_audio_url"`
-	RawVideoURL       string `gorm:"-" json:"raw_video_url"`
-	FinalVideoURL     string `gorm:"-" json:"final_video_url"`
+	SourceVideoURL     string `gorm:"-" json:"source_video_url"`
+	SourceAudioURL     string `gorm:"-" json:"source_audio_url"`
+	SourceCoverURL     string `gorm:"-" json:"source_cover_url"`
+	BackgroundImageURL string `gorm:"-" json:"background_image_url"`
+	GeneratedAudioURL  string `gorm:"-" json:"generated_audio_url"`
+	RawVideoURL        string `gorm:"-" json:"raw_video_url"`
+	FinalVideoURL      string `gorm:"-" json:"final_video_url"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
@@ -217,8 +247,9 @@ type PromptRun struct {
 	Prompt         string    `gorm:"type:text" json:"prompt"`
 	ToneNotes      string    `gorm:"type:text" json:"tone_notes"`
 	AudioMode      string    `gorm:"size:32" json:"audio_mode"`
-	AvatarID       uint64    `json:"avatar_id"`
-	VoiceID        uint64    `json:"voice_id"`
+	AvatarID            uint64    `json:"avatar_id"`
+	BackgroundImagePath string    `gorm:"size:512" json:"background_image_path"`
+	VoiceID             uint64    `json:"voice_id"`
 	Ratio          string    `gorm:"size:16" json:"ratio"`
 	DurationSec    int       `json:"duration_sec"`
 	Status         string    `gorm:"size:32" json:"status"`

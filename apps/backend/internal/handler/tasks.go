@@ -1,7 +1,11 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,13 +14,18 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"video-bleach/apps/backend/internal/model"
 	"video-bleach/apps/backend/internal/service"
 )
 
 func (s *Server) listTasks(c *gin.Context) {
 	var items []model.Task
-	if err := s.Pipe.DB.Order("id DESC").Limit(100).Find(&items).Error; err != nil {
+	q := s.Pipe.DB.Order("id DESC").Limit(100)
+	if mode := strings.TrimSpace(c.Query("mode")); mode == model.TaskModeBleach || mode == model.TaskModeSwap {
+		q = q.Where("mode = ?", mode)
+	}
+	if err := q.Find(&items).Error; err != nil {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -28,30 +37,54 @@ func (s *Server) listTasks(c *gin.Context) {
 
 func (s *Server) createTask(c *gin.Context) {
 	var req struct {
+		Mode      string `json:"mode"`
 		Title     string `json:"title"`
 		ShareText string `json:"share_text"`
 	}
 	_ = c.ShouldBindJSON(&req)
 	setting, _ := s.Pipe.GetSetting()
 
+	mode := strings.TrimSpace(req.Mode)
+	if mode != model.TaskModeSwap {
+		mode = model.TaskModeBleach
+	}
+
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
-		title = "新洗稿任务 " + time.Now().Format("01-02 15:04")
+		if mode == model.TaskModeSwap {
+			title = "新换人物任务 " + time.Now().Format("01-02 15:04")
+		} else {
+			title = "新洗稿任务 " + time.Now().Format("01-02 15:04")
+		}
 	}
+
+	sourceType := "douyin"
+	cameraStyle := "固定中近景口播镜头，人物居中构图"
+	useRefVideo := false
+	useSourceAudio := true
+	if mode == model.TaskModeSwap {
+		sourceType = "white_model"
+		cameraStyle = "跟随视频1的景别与运镜节奏，写实自然画质"
+		useRefVideo = true
+		useSourceAudio = false
+	}
+
 	task := model.Task{
+		Mode:               mode,
 		Title:              title,
 		Status:             "draft",
+		SourceType:         sourceType,
 		ShareText:          strings.TrimSpace(req.ShareText),
 		AudioMode:          "reference_audio",
 		SpeechRate:         1.0,
 		SeedanceModel:      setting.SeedanceModel,
-		CameraStyle:        "固定中近景口播镜头，人物居中构图",
+		CameraStyle:        cameraStyle,
 		VideoRatio:         "9:16",
 		VideoResolution:    "",
 		SegmentDurationSec: 11,
 		GenerateAudio:      true,
-		UseReferenceVideo:  false,
-		UseSourceAudioRef:  true,
+		UseReferenceVideo:  useRefVideo,
+		UseSourceAudioRef:  useSourceAudio,
 		StitchStrategy:     "jump_cut",
 		EnableSubtitle:     true,
 		SubtitleColor:      "#FFE047",
@@ -253,6 +286,11 @@ func (s *Server) uploadSourceVideo(c *gin.Context) {
 	if !valid {
 		return
 	}
+	var existing model.Task
+	if err := s.Pipe.DB.First(&existing, id).Error; err != nil {
+		fail(c, http.StatusNotFound, "任务不存在")
+		return
+	}
 	file, err := c.FormFile("file")
 	if err != nil {
 		fail(c, http.StatusBadRequest, "请上传参考视频文件")
@@ -270,12 +308,17 @@ func (s *Server) uploadSourceVideo(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rel := filepath.Join(subDir, "source"+ext)
+	rel := filepath.Join(subDir, fmt.Sprintf("source_%d%s", time.Now().Unix(), ext))
 	if err := c.SaveUploadedFile(file, s.Pipe.AbsPath(rel)); err != nil {
 		fail(c, http.StatusInternalServerError, "保存视频失败: "+err.Error())
 		return
 	}
-	task, err := s.Pipe.ExtractUploadedVideo(c.Request.Context(), id, rel, file.Filename)
+	var task *model.Task
+	if existing.Mode == model.TaskModeSwap {
+		task, err = s.Pipe.AttachWhiteModelVideo(c.Request.Context(), id, rel, file.Filename)
+	} else {
+		task, err = s.Pipe.ExtractUploadedVideo(c.Request.Context(), id, rel, file.Filename)
+	}
 	if err != nil {
 		fail(c, http.StatusBadRequest, err.Error())
 		return
@@ -451,6 +494,135 @@ func (s *Server) uploadBGM(c *gin.Context) {
 	_ = s.Pipe.DB.Save(&task).Error
 	s.Pipe.DecorateTask(&task)
 	ok(c, task)
+}
+
+func (s *Server) uploadBackgroundImage(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid {
+		return
+	}
+	var task model.Task
+	if err := s.Pipe.DB.First(&task, id).Error; err != nil {
+		fail(c, http.StatusNotFound, "任务不存在")
+		return
+	}
+	file, err := c.FormFile("file")
+	if err != nil {
+		fail(c, http.StatusBadRequest, "请上传背景参考图片")
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(file.Filename))
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp":
+	default:
+		fail(c, http.StatusBadRequest, "背景参考图仅支持 JPG / PNG / WEBP 格式")
+		return
+	}
+
+	subDir := fmt.Sprintf("tasks/%d", id)
+	if _, err := service.EnsureSubdir(s.Pipe.Cfg.DataDir, subDir); err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rel := filepath.Join(subDir, fmt.Sprintf("bg_%d_%s%s", time.Now().Unix(), uuid.NewString()[:8], ext))
+	abs := s.Pipe.AbsPath(rel)
+	if err := c.SaveUploadedFile(file, abs); err != nil {
+		fail(c, http.StatusInternalServerError, "保存背景图失败: "+err.Error())
+		return
+	}
+
+	info, _ := s.Pipe.Media.Probe(c.Request.Context(), abs)
+	width, height := info.Width, info.Height
+	if width <= 0 || height <= 0 {
+		if f, openErr := os.Open(abs); openErr == nil {
+			if cfg, _, decErr := image.DecodeConfig(f); decErr == nil {
+				width, height = cfg.Width, cfg.Height
+			}
+			_ = f.Close()
+		}
+	}
+	if width <= 0 || height <= 0 {
+		_ = os.Remove(abs)
+		fail(c, http.StatusBadRequest, "无法读取背景图尺寸，请检查图片文件是否损坏")
+		return
+	}
+	if width < 300 || height < 300 {
+		_ = os.Remove(abs)
+		fail(c, http.StatusBadRequest, fmt.Sprintf("背景图尺寸过小（当前 %d×%d），要求宽和高都必须 ≥ 300px", width, height))
+		return
+	}
+	ratio := float64(width) / float64(height)
+	if ratio < 0.4 || ratio > 2.5 {
+		_ = os.Remove(abs)
+		fail(c, http.StatusBadRequest, fmt.Sprintf("背景图宽高比不符合要求（当前 %d×%d，比例 %.2f），要求宽高比在 0.4 ～ 2.5 之间", width, height, ratio))
+		return
+	}
+
+	setting, _ := s.Pipe.GetSetting()
+	prevAutoPrompt := strings.TrimSpace(s.Pipe.BuildSeedancePrompt(setting, task))
+	oldBgPath := strings.TrimSpace(task.BackgroundImagePath)
+
+	task.BackgroundImagePath = rel
+	s.refreshTaskPromptsAfterBgChange(setting, &task, prevAutoPrompt)
+
+	if err := s.Pipe.DB.Save(&task).Error; err != nil {
+		_ = os.Remove(abs)
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if oldBgPath != "" && oldBgPath != rel {
+		_ = os.Remove(s.Pipe.AbsPath(oldBgPath))
+	}
+	s.Pipe.DecorateTask(&task)
+	ok(c, task)
+}
+
+func (s *Server) deleteBackgroundImage(c *gin.Context) {
+	id, valid := parseID(c)
+	if !valid {
+		return
+	}
+	var task model.Task
+	if err := s.Pipe.DB.First(&task, id).Error; err != nil {
+		fail(c, http.StatusNotFound, "任务不存在")
+		return
+	}
+	setting, _ := s.Pipe.GetSetting()
+	prevAutoPrompt := strings.TrimSpace(s.Pipe.BuildSeedancePrompt(setting, task))
+	oldBgPath := strings.TrimSpace(task.BackgroundImagePath)
+
+	task.BackgroundImagePath = ""
+	s.refreshTaskPromptsAfterBgChange(setting, &task, prevAutoPrompt)
+
+	if err := s.Pipe.DB.Save(&task).Error; err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if oldBgPath != "" {
+		_ = os.Remove(s.Pipe.AbsPath(oldBgPath))
+	}
+	s.Pipe.DecorateTask(&task)
+	ok(c, task)
+}
+
+// refreshTaskPromptsAfterBgChange 在背景图上传或移除后，如果提示词未被手动改写（为空或与模板自动渲染一致），自动同步更新 Seedance 提示词及已拆段缓存。
+func (s *Server) refreshTaskPromptsAfterBgChange(setting model.AppSetting, task *model.Task, prevAutoPrompt string) {
+	cur := strings.TrimSpace(task.SeedancePrompt)
+	hasScript := strings.TrimSpace(task.RewrittenText) != "" || strings.TrimSpace(task.Transcript) != ""
+	if (cur == "" && hasScript) || (cur != "" && cur == prevAutoPrompt) {
+		task.SeedancePrompt = s.Pipe.BuildSeedancePrompt(setting, *task)
+	}
+	if strings.TrimSpace(task.SegmentsJSON) != "" {
+		var segs []model.ScriptSegment
+		if json.Unmarshal([]byte(task.SegmentsJSON), &segs) == nil && len(segs) > 0 {
+			for i := range segs {
+				segs[i].Prompt = ""
+			}
+			if b, err := json.Marshal(segs); err == nil {
+				task.SegmentsJSON = string(b)
+			}
+		}
+	}
 }
 
 func (s *Server) listPromptRuns(c *gin.Context) {

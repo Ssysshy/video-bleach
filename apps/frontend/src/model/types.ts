@@ -1,3 +1,5 @@
+export type TaskMode = "bleach" | "swap";
+
 export interface AppSetting {
   id: number;
   ark_base_url: string;
@@ -20,6 +22,7 @@ export interface AppSetting {
   rewrite_prompt: string;
   title_prompt: string;
   seedance_prompt_template: string;
+  swap_seedance_prompt_template: string;
   has_ark_api_key: boolean;
   ark_api_key_mask: string;
   has_volc_access_key: boolean;
@@ -103,6 +106,7 @@ export interface VoiceItem {
 
 export interface TaskItem {
   id: number;
+  mode: TaskMode;
   title: string;
   status: string;
   step_message: string;
@@ -138,6 +142,8 @@ export interface TaskItem {
   generated_audio_duration_sec: number;
 
   avatar_id: number;
+  background_image_path: string;
+  background_image_url: string;
   seedance_model: string;
   seedance_prompt: string;
   camera_style: string;
@@ -179,6 +185,7 @@ export interface PromptRun {
   tone_notes: string;
   audio_mode: string;
   avatar_id: number;
+  background_image_path?: string;
   voice_id: number;
   ratio: string;
   duration_sec: number;

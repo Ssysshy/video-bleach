@@ -99,6 +99,35 @@ body {
   margin: 0 auto;
 }
 
+.mode-tab-bar {
+  background: #fff;
+  border: 1px solid @card-border;
+  border-radius: 12px;
+  padding: 2px 16px 0;
+  margin-bottom: 12px;
+
+  .ant-tabs {
+    margin-bottom: 0;
+  }
+
+  .ant-tabs-nav {
+    margin-bottom: 0;
+  }
+
+  .mode-tab-sub {
+    font-size: 12px;
+    font-weight: 400;
+    color: @muted;
+  }
+}
+
+.white-model-box {
+  background: #f4f9ff;
+  border: 1px dashed #91caff;
+  border-radius: 10px;
+  padding: 12px;
+}
+
 .workbench-toolbar {
   background: #fff;
   border: 1px solid @card-border;
@@ -266,6 +295,22 @@ body {
   object-fit: cover;
   border-radius: 8px;
   border: 1px solid @card-border;
+  flex-shrink: 0;
+}
+
+.bg-ref-card {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #c5e3df;
+  background: #f5faf9;
+
+  .bg-ref-body {
+    flex: 1;
+    min-width: 0;
+  }
 }
 
 .muted-tip {

@@ -43,8 +43,17 @@ func ensureDefaultSetting(db *gorm.DB) error {
 	}
 	if count > 0 {
 		_ = db.Model(&model.AppSetting{}).
-			Where("id = ? AND (visual_analysis_prompt IS NULL OR visual_analysis_prompt = '')", 1).
+			Where("id = ? AND (visual_analysis_prompt IS NULL OR visual_analysis_prompt = '' OR visual_analysis_prompt = ?)", 1, model.LegacyDefaultVisualAnalysisPrompt).
 			Update("visual_analysis_prompt", model.DefaultVisualAnalysisPrompt).Error
+		_ = db.Model(&model.AppSetting{}).
+			Where("id = ? AND (seedance_prompt_template IS NULL OR seedance_prompt_template = '' OR seedance_prompt_template = ?)", 1, model.LegacyDefaultSeedancePrompt).
+			Update("seedance_prompt_template", model.DefaultSeedancePrompt).Error
+		_ = db.Model(&model.AppSetting{}).
+			Where("id = ? AND (swap_seedance_prompt_template IS NULL OR swap_seedance_prompt_template = '')", 1).
+			Update("swap_seedance_prompt_template", model.DefaultSwapSeedancePrompt).Error
+		_ = db.Model(&model.Task{}).
+			Where("mode IS NULL OR mode = ''").
+			Update("mode", model.TaskModeBleach).Error
 		_ = db.Model(&model.AppSetting{}).
 			Where("id = ? AND (ark_project_name IS NULL OR ark_project_name = '')", 1).
 			Update("ark_project_name", model.DefaultArkProjectName).Error
@@ -71,8 +80,9 @@ func ensureDefaultSetting(db *gorm.DB) error {
 		ToneAnalysisPrompt:     model.DefaultToneAnalysisPrompt,
 		VisualAnalysisPrompt:   model.DefaultVisualAnalysisPrompt,
 		RewritePrompt:          model.DefaultRewritePrompt,
-		TitlePrompt:            model.DefaultTitlePrompt,
-		SeedancePromptTemplate: model.DefaultSeedancePrompt,
+		TitlePrompt:                model.DefaultTitlePrompt,
+		SeedancePromptTemplate:     model.DefaultSeedancePrompt,
+		SwapSeedancePromptTemplate: model.DefaultSwapSeedancePrompt,
 	}
 	return db.Create(&setting).Error
 }

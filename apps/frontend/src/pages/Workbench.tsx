@@ -27,12 +27,14 @@ import {
   DownloadOutlined,
   ExperimentOutlined,
   FileTextOutlined,
+  PictureOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   ScissorOutlined,
   SoundOutlined,
+  SwapOutlined,
   ThunderboltOutlined,
   UploadOutlined,
   VideoCameraOutlined,
@@ -47,10 +49,27 @@ import type {
   PromptRun,
   ScriptSegment,
   TaskItem,
+  TaskMode,
   VoiceItem,
 } from "../model/types";
 
 const { TextArea } = Input;
+
+function readImageDimensions(file: File): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("无法读取背景图尺寸，请检查图片文件是否有效"));
+    };
+    img.src = objectUrl;
+  });
+}
 
 const STATUS_META: Record<string, { label: string; color: string }> = {
   draft: { label: "草稿", color: "default" },
@@ -67,6 +86,7 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
 export function Workbench(): ReactElement {
   const { message } = AntApp.useApp();
 
+  const [activeMode, setActiveMode] = useState<TaskMode>("bleach");
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [task, setTask] = useState<TaskItem | null>(null);
   const [avatars, setAvatars] = useState<AvatarItem[]>([]);
@@ -113,12 +133,13 @@ export function Workbench(): ReactElement {
   }, []);
 
   const loadTasks = useCallback(
-    async (selectId?: number) => {
+    async (selectId?: number, modeOverride?: TaskMode) => {
+      const targetMode = modeOverride ?? activeMode;
       try {
-        const list = await request<TaskItem[]>("/tasks");
+        const list = await request<TaskItem[]>(`/tasks?mode=${targetMode}`);
         setTasks(list);
         if (list.length === 0) {
-          const created = await write<TaskItem>("/tasks", {});
+          const created = await write<TaskItem>("/tasks", { mode: targetMode });
           setTasks([created]);
           setTask(created);
           setRuns([]);
@@ -132,13 +153,16 @@ export function Workbench(): ReactElement {
         void message.error(errorText(err));
       }
     },
-    [loadRuns, message],
+    [activeMode, loadRuns, message],
   );
 
   useEffect(() => {
     void loadAssets();
-    void loadTasks();
-  }, [loadAssets, loadTasks]);
+  }, [loadAssets]);
+
+  useEffect(() => {
+    void loadTasks(undefined, activeMode);
+  }, [activeMode, loadTasks]);
 
   useEffect(() => {
     if (!task?.segments_json) {
@@ -207,12 +231,12 @@ export function Workbench(): ReactElement {
 
   const handleCreateTask = async () => {
     try {
-      const created = await write<TaskItem>("/tasks", {});
+      const created = await write<TaskItem>("/tasks", { mode: activeMode });
       setTasks((prev) => [created, ...prev]);
       setTask(created);
       setRuns([]);
       setActiveRunVideoUrl("");
-      void message.success("已新建洗稿任务");
+      void message.success(activeMode === "swap" ? "已新建换人物任务" : "已新建洗稿任务");
     } catch (err) {
       void message.error(errorText(err));
     }
@@ -223,7 +247,7 @@ export function Workbench(): ReactElement {
     try {
       await write(`/tasks/${task.id}`, undefined, "DELETE");
       void message.success("任务已删除");
-      await loadTasks();
+      await loadTasks(undefined, activeMode);
     } catch (err) {
       void message.error(errorText(err));
     }
@@ -265,7 +289,11 @@ export function Workbench(): ReactElement {
       setTask(updated);
       setTasks((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
       setPreviewTab("source");
-      void message.success("参考视频已上传并抽离音轨");
+      void message.success(
+        activeMode === "swap"
+          ? "白模参考视频已上传，将作为视频1传给 Seedance 驱动动作与运镜"
+          : "参考视频已上传并抽离音轨",
+      );
     } catch (err) {
       void message.error(errorText(err));
     } finally {
@@ -416,6 +444,8 @@ export function Workbench(): ReactElement {
   const handleGenerateVideo = async () => {
     if (!task) return;
     await saveTaskFields({
+      rewritten_text: task.rewritten_text,
+      tone_notes: task.tone_notes,
       avatar_id: task.avatar_id,
       voice_id: task.voice_id,
       audio_mode: task.audio_mode,
@@ -426,8 +456,8 @@ export function Workbench(): ReactElement {
       video_resolution: task.video_resolution,
       segment_duration_sec: task.segment_duration_sec,
       generate_audio: task.generate_audio,
-      use_reference_video: task.use_reference_video,
-      use_source_audio_ref: task.use_source_audio_ref,
+      use_reference_video: activeMode === "swap",
+      use_source_audio_ref: activeMode === "swap" ? false : task.use_source_audio_ref,
       stitch_strategy: task.stitch_strategy,
       segments_json: segments.length > 0 ? JSON.stringify(segments) : task.segments_json,
     });
@@ -490,6 +520,57 @@ export function Workbench(): ReactElement {
     return false;
   };
 
+  const handleUploadBackground = async (file: File) => {
+    if (!task) return false;
+    setBusyAction("upload_bg");
+    try {
+      const { width, height } = await readImageDimensions(file);
+      if (width < 300 || height < 300) {
+        void message.error(`背景图尺寸过小（${width}×${height}），要求宽和高均须 ≥ 300px`);
+        return false;
+      }
+      const ratio = width / height;
+      if (ratio < 0.4 || ratio > 2.5) {
+        void message.error(
+          `背景图宽高比不合规（${width}×${height}，比例 ${ratio.toFixed(2)}），要求在 0.4 ～ 2.5 之间`,
+        );
+        return false;
+      }
+      const fd = new FormData();
+      fd.append("file", file);
+      const updated = await upload<TaskItem>(`/tasks/${task.id}/upload-background`, fd);
+      setTask(updated);
+      setTasks((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      if (updated.seedance_prompt && updated.seedance_prompt.includes("图片2")) {
+        void message.success(`背景参考图已上传（${width}×${height}），已同步更新 Seedance 提示词`);
+      } else {
+        void message.success(
+          `背景参考图已上传（${width}×${height}），将作为图片2传给 Seedance（可点击「按模板重组」更新提示词）`,
+        );
+      }
+    } catch (err) {
+      void message.error(errorText(err));
+    } finally {
+      setBusyAction("");
+    }
+    return false;
+  };
+
+  const handleDeleteBackground = async () => {
+    if (!task) return;
+    setBusyAction("delete_bg");
+    try {
+      const updated = await write<TaskItem>(`/tasks/${task.id}/background`, undefined, "DELETE");
+      setTask(updated);
+      setTasks((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+      void message.success("已移除场景背景参考图");
+    } catch (err) {
+      void message.error(errorText(err));
+    } finally {
+      setBusyAction("");
+    }
+  };
+
   const handleDeleteRun = async (run: PromptRun) => {
     if (!task) return;
     try {
@@ -534,6 +615,8 @@ export function Workbench(): ReactElement {
 
   const statusMeta = STATUS_META[task.status] ?? { label: task.status, color: "default" };
   const displayedFinalUrl = activeRunVideoUrl || task.final_video_url || task.raw_video_url;
+  const isSwapMode = activeMode === "swap";
+  const videoRelayReady = Boolean(diag?.tos_ready || diag?.public_media_ready);
 
   return (
     <div>
@@ -545,6 +628,41 @@ export function Workbench(): ReactElement {
           message="尚未配置火山方舟 API Key：前往顶部「系统配置」填入火山引擎 API Key 后，即可启用豆包洗稿与 Seedance 视频生成。"
         />
       )}
+
+      {/* 工作台模式切换 Tab：洗稿 / 换人物 */}
+      <div className="mode-tab-bar">
+        <Tabs
+          activeKey={activeMode}
+          onChange={(key) => {
+            const nextMode = key as TaskMode;
+            setActiveMode(nextMode);
+            setActiveRunVideoUrl("");
+            setPreviewTab("final");
+          }}
+          items={[
+            {
+              key: "bleach",
+              label: (
+                <Space size={6}>
+                  <FileTextOutlined />
+                  <span>洗稿</span>
+                  <span className="mode-tab-sub">抖音链接 · 文字动作分镜 + 背景图</span>
+                </Space>
+              ),
+            },
+            {
+              key: "swap",
+              label: (
+                <Space size={6}>
+                  <SwapOutlined />
+                  <span>换人物</span>
+                  <span className="mode-tab-sub">上传白模视频(视频1) + 手动剧本 + 可选背景图</span>
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </div>
 
       {/* 顶部任务栏 */}
       <div className="workbench-toolbar">
@@ -566,7 +684,7 @@ export function Workbench(): ReactElement {
             }))}
           />
           <Button icon={<PlusOutlined />} onClick={() => void handleCreateTask()}>
-            新建任务
+            {isSwapMode ? "新建换人物任务" : "新建洗稿任务"}
           </Button>
           <Popconfirm
             title="确认删除当前任务及其所有本地产物？"
@@ -584,7 +702,7 @@ export function Workbench(): ReactElement {
             icon={<ReloadOutlined />}
             onClick={() => {
               void loadAssets();
-              void loadTasks(task.id);
+              void loadTasks(task.id, activeMode);
             }}
           >
             刷新状态
@@ -618,7 +736,159 @@ export function Workbench(): ReactElement {
 
       {/* 三栏主工作台 */}
       <div className="workbench-grid">
-        {/* 左栏：制作文案（解析 · 语气分析 · 洗稿 · 标题） */}
+        {/* 左栏：洗稿模式（制作文案） / 换人物模式（白模参考与剧本编写） */}
+        {isSwapMode ? (
+          <section className="panel-card">
+            <div className="panel-title">
+              <h3>
+                <SwapOutlined /> 白模参考与剧本编写
+              </h3>
+              <Tag color="geekblue">视频1动作参考</Tag>
+            </div>
+
+            {diag && !videoRelayReady && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 14 }}
+                message="尚未配置火山 TOS 私有桶或公网媒体基址"
+                description="Seedance 读取视频1（白模视频）需要可访问的视频链接。推荐前往「系统配置」填好火山 TOS 私有桶，生成时会自动临时中转并在完成后清理。"
+              />
+            )}
+
+            <div className="section-block white-model-box">
+              <div className="section-label">
+                <span>1. 本地上传白模参考视频（视频1）</span>
+                {task.source_duration_sec > 0 && (
+                  <Tag color="cyan" style={{ marginRight: 0 }}>
+                    {task.source_duration_sec}s
+                  </Tag>
+                )}
+              </div>
+
+              <Upload
+                accept=".mp4,.mov,.mkv,.webm"
+                showUploadList={false}
+                beforeUpload={(f) => handleUploadSourceVideo(f)}
+              >
+                <Button
+                  type="primary"
+                  block
+                  icon={<UploadOutlined />}
+                  loading={busyAction === "upload_source"}
+                >
+                  {task.source_video_url
+                    ? "更换白模参考视频（MP4 / MOV / MKV / WEBM）"
+                    : "上传本地白模参考视频（MP4 / MOV / MKV / WEBM）"}
+                </Button>
+              </Upload>
+
+              {task.source_video_url ? (
+                <div style={{ marginTop: 10 }}>
+                  <Space wrap size={6}>
+                    <Tag color="success">已上传：{task.source_title || "白模视频"}</Tag>
+                    <Tag color={videoRelayReady ? "cyan" : "warning"}>
+                      {diag?.tos_ready
+                        ? "TOS 私有桶中转就绪"
+                        : diag?.public_media_ready
+                          ? "公网媒体基址就绪"
+                          : "需配置 TOS 或公网基址"}
+                    </Tag>
+                    <Button
+                      size="small"
+                      type="link"
+                      onClick={() => setPreviewTab("source")}
+                    >
+                      右侧播放白模视频
+                    </Button>
+                  </Space>
+                </div>
+              ) : (
+                <div className="muted-tip" style={{ marginTop: 8 }}>
+                  上传无真人的 3D 白模/动作参考视频，生成时将作为「视频1」传给 Seedance，用于精准复刻动作、手势、走位与运镜节奏。
+                </div>
+              )}
+            </div>
+
+            <div className="section-block">
+              <div className="section-label">
+                <span>2. 手动编写剧本文案（口播台词）</span>
+                <span className="muted-tip">
+                  {task.rewritten_text.length} 字 · 约{" "}
+                  {Math.max(1, Math.round(task.rewritten_text.replace(/\s+/g, "").length / 4))}s
+                </span>
+              </div>
+              <TextArea
+                rows={9}
+                placeholder="在这里直接输入你编写的剧本文案 / 口播台词（例如：各位老板注意了，今天带你 10 秒看懂这套新流程...）"
+                value={task.rewritten_text}
+                onChange={(e) => patchTaskLocal({ rewritten_text: e.target.value })}
+                onBlur={() => void saveTaskFields({ rewritten_text: task.rewritten_text })}
+              />
+              <div className="step-btn-row">
+                <Button
+                  type="primary"
+                  ghost
+                  block
+                  loading={busyAction === "build_prompt"}
+                  onClick={() => void handleRebuildPrompt()}
+                >
+                  同步剧本文案到 Seedance 提示词
+                </Button>
+              </div>
+            </div>
+
+            <div className="section-block tone-box">
+              <div className="section-label">
+                <span>3. 表演情绪与语气说明（可选）</span>
+              </div>
+              <TextArea
+                rows={3}
+                placeholder="例如：语气真诚自然、像朋友聊天，开头语速略快抛钩子，重点句放缓加重语气（留空将使用默认自然口播语气）"
+                value={task.tone_notes}
+                onChange={(e) => patchTaskLocal({ tone_notes: e.target.value })}
+                onBlur={() => void saveTaskFields({ tone_notes: task.tone_notes })}
+              />
+            </div>
+
+            <div className="section-block">
+              <div className="step-btn-row" style={{ marginBottom: 8 }}>
+                <Button
+                  block
+                  loading={busyAction === "title"}
+                  onClick={() => void handleTitleHashtags()}
+                >
+                  生成抖音标题和话题（可选）
+                </Button>
+              </div>
+              <Space direction="vertical" style={{ width: "100%" }} size={8}>
+                <Input
+                  addonBefore="标题"
+                  value={task.generated_title}
+                  onChange={(e) => patchTaskLocal({ generated_title: e.target.value })}
+                  onBlur={() => void saveTaskFields({ generated_title: task.generated_title })}
+                  suffix={
+                    <CopyOutlined
+                      style={{ cursor: "pointer" }}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(
+                          `${task.generated_title}\n${task.generated_hashtags}`,
+                        );
+                        void message.success("已复制标题与话题");
+                      }}
+                    />
+                  }
+                />
+                <Input
+                  addonBefore="话题"
+                  value={task.generated_hashtags}
+                  onChange={(e) => patchTaskLocal({ generated_hashtags: e.target.value })}
+                  onBlur={() => void saveTaskFields({ generated_hashtags: task.generated_hashtags })}
+                />
+              </Space>
+            </div>
+          </section>
+        ) : (
         <section className="panel-card">
           <div className="panel-title">
             <h3>
@@ -731,7 +1001,7 @@ export function Workbench(): ReactElement {
 
           <div className="section-block tone-box">
             <div className="section-label">
-              <span>原视频画面与秒级动作分镜（替代真人视频直传）</span>
+              <span>原视频动作与镜头文字分镜（仅文字描述，不含原人像/背景）</span>
               <Button
                 size="small"
                 type="link"
@@ -744,7 +1014,7 @@ export function Workbench(): ReactElement {
             </div>
             <TextArea
               rows={4}
-              placeholder="用 FFmpeg 抽原视频关键帧 + 豆包视觉大模型自动拆解构图光线、景别运镜、表情变化和秒级肢体动作（完全规避真人视频隐私风控，可手动修改）"
+              placeholder="用 FFmpeg 抽原视频关键帧 + 豆包视觉大模型拆解纯文字动作表演、微表情与景别运镜（不引用原视频画面与原背景，规避真人版权风险，可手动修改）"
               value={task.visual_notes}
               onChange={(e) => patchTaskLocal({ visual_notes: e.target.value })}
               onBlur={() => void saveTaskFields({ visual_notes: task.visual_notes })}
@@ -823,6 +1093,7 @@ export function Workbench(): ReactElement {
             </Space>
           </div>
         </section>
+        )}
 
         {/* 中栏：制作音频 · 形象与 Seedance 提示词调优 · 后期剪辑 */}
         <section className="panel-card">
@@ -950,6 +1221,100 @@ export function Workbench(): ReactElement {
             </div>
           </div>
 
+          {/* 场景背景参考图（图片2） */}
+          <div className="section-block">
+            <div className="section-label">
+              <span>
+                <PictureOutlined /> 场景背景参考图（图片2 · 传给 Seedance）
+              </span>
+              {task.background_image_url ? (
+                <Tag color="success" style={{ marginRight: 0 }}>
+                  已上传 · 图片2参考
+                </Tag>
+              ) : (
+                <span className="muted-tip">未上传（可选）</span>
+              )}
+            </div>
+
+            {task.background_image_url ? (
+              <div className="bg-ref-card">
+                <img
+                  src={task.background_image_url}
+                  alt="场景背景参考图"
+                  className="mini-avatar-preview"
+                />
+                <div className="bg-ref-body">
+                  <div style={{ fontSize: 13, fontWeight: 500, color: "#1e2d2c" }}>
+                    已绑定背景图（作为图片2参考场景与环境光影）
+                  </div>
+                  <div className="muted-tip" style={{ marginTop: 2 }}>
+                    Seedance 将锁定图片1的人物外貌服装，并将其自然融入图片2的场景背景中。
+                  </div>
+                  <Space size={8} style={{ marginTop: 8 }} wrap>
+                    <Upload
+                      accept=".jpg,.jpeg,.png,.webp"
+                      showUploadList={false}
+                      beforeUpload={(f) => handleUploadBackground(f)}
+                    >
+                      <Button
+                        size="small"
+                        icon={<UploadOutlined />}
+                        loading={busyAction === "upload_bg"}
+                      >
+                        更换背景图
+                      </Button>
+                    </Upload>
+                    <Popconfirm
+                      title="确认移除当前场景背景参考图？"
+                      onConfirm={() => void handleDeleteBackground()}
+                    >
+                      <Button
+                        size="small"
+                        danger
+                        type="text"
+                        icon={<DeleteOutlined />}
+                        loading={busyAction === "delete_bg"}
+                      >
+                        移除
+                      </Button>
+                    </Popconfirm>
+                    {task.seedance_prompt && !task.seedance_prompt.includes("图片2") && (
+                      <Button
+                        size="small"
+                        type="link"
+                        loading={busyAction === "build_prompt"}
+                        onClick={() => void handleRebuildPrompt()}
+                      >
+                        同步写入提示词
+                      </Button>
+                    )}
+                  </Space>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <Upload
+                  accept=".jpg,.jpeg,.png,.webp"
+                  showUploadList={false}
+                  beforeUpload={(f) => handleUploadBackground(f)}
+                >
+                  <Button
+                    block
+                    icon={<PictureOutlined />}
+                    loading={busyAction === "upload_bg"}
+                  >
+                    上传背景参考图（JPG / PNG / WEBP，作为图片2）
+                  </Button>
+                </Upload>
+                <div className="muted-tip" style={{ marginTop: 6 }}>
+                  {isSwapMode
+                    ? "可选：若白模视频本身为纯白/纯灰棚拍底，上传场景图作为「图片2」可同步替换真实背景；若白模已带完整场景可不上传（宽和高 ≥ 300px，比例 0.4~2.5）。"
+                    : "因真人版权仅通过文字描述动作，无法直接参考原视频画面；上传纯场景背景图后可作为「图片2」传给 Seedance 控制背景与光影（宽和高 ≥ 300px，比例 0.4~2.5）。"}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="section-block">
             <div className="section-label">
               <span>Seedance 模型（调试提示词可用 Fast/Mini，正式成片切 2.5/2.6，支持手填 ep-xxx）</span>
@@ -1004,26 +1369,18 @@ export function Workbench(): ReactElement {
                   onChange={(checked) => void saveTaskFields({ generate_audio: checked })}
                 />
               </Space>
-              <Tooltip title="推荐开启：自动把原视频分离出的 MP3（语气+原BGM）作为 音频2(reference_audio) 直传给 Seedance，规避真人视频风控，且后端自动控 音频1+音频2 总时长 ≤ 14 秒">
-                <Space size={4}>
-                  <span className="muted-tip">原视频音轨(音频2·语气+BGM)</span>
-                  <Switch
-                    size="small"
-                    checked={task.use_source_audio_ref}
-                    onChange={(checked) => void saveTaskFields({ use_source_audio_ref: checked })}
-                  />
-                </Space>
-              </Tooltip>
-              <Tooltip title="仅当原视频不含真人出镜时建议开启；如原视频有真人人脸会触发 Seedance 隐私风控">
-                <Space size={4}>
-                  <span className="muted-tip">原视频画面(视频1)</span>
-                  <Switch
-                    size="small"
-                    checked={task.use_reference_video}
-                    onChange={(checked) => void saveTaskFields({ use_reference_video: checked })}
-                  />
-                </Space>
-              </Tooltip>
+              {!isSwapMode && (
+                <Tooltip title="推荐开启：自动把原视频分离出的 MP3（语气+原BGM）作为 音频2(reference_audio) 直传给 Seedance，且后端自动控 音频1+音频2 总时长 ≤ 14 秒">
+                  <Space size={4}>
+                    <span className="muted-tip">原视频音轨(音频2·语气+BGM)</span>
+                    <Switch
+                      size="small"
+                      checked={task.use_source_audio_ref}
+                      onChange={(checked) => void saveTaskFields({ use_source_audio_ref: checked })}
+                    />
+                  </Space>
+                </Tooltip>
+              )}
             </Space>
           </div>
 
@@ -1040,13 +1397,46 @@ export function Workbench(): ReactElement {
               }
               options={[
                 { label: "爆款口播跳切（全程锁原图+景别交替，零人脸漂移）", value: "jump_cut" },
-                { label: "双图锚定续接（图片1锁脸 + 图片2上段末帧）", value: "dual_anchor" },
+                { label: "末帧锚定续接（图片1锁脸 + 上段末帧锁姿势）", value: "dual_anchor" },
               ]}
             />
             <div style={{ marginTop: 8 }}>
               <Space wrap size={6}>
                 <Tag color={selectedAvatar ? "success" : "default"}>
-                  图片1(形象): {selectedAvatar ? "已就绪(直传)" : "未选"}
+                  图片1(形象):{" "}
+                  {!selectedAvatar
+                    ? "未选"
+                    : selectedAvatar.asset_status === "active" && selectedAvatar.volc_asset_uri
+                      ? "已入库方舟"
+                      : "已就绪(直传)"}
+                </Tag>
+                {isSwapMode && (
+                  <Tag
+                    color={
+                      task.source_video_url
+                        ? videoRelayReady
+                          ? "success"
+                          : "warning"
+                        : "default"
+                    }
+                  >
+                    视频1(白模动作):{" "}
+                    {!task.source_video_url
+                      ? "未上传白模视频"
+                      : diag?.tos_ready
+                        ? "已就绪(TOS中转)"
+                        : diag?.public_media_ready
+                          ? "已就绪(公网直连)"
+                          : "需配TOS/公网基址"}
+                  </Tag>
+                )}
+                <Tag color={task.background_image_url ? "success" : "default"}>
+                  图片2(背景):{" "}
+                  {task.background_image_url
+                    ? "已就绪(直传)"
+                    : isSwapMode
+                      ? "未上传(沿用视频1场景)"
+                      : "未上传(沿用图片1背景)"}
                 </Tag>
                 <Tag
                   color={selectedVoice || task.generated_audio_url ? "success" : "default"}
@@ -1054,32 +1444,22 @@ export function Workbench(): ReactElement {
                   音频1(你的音色):{" "}
                   {!selectedVoice && !task.generated_audio_url
                     ? "未选音色"
-                    : task.use_source_audio_ref
+                    : !isSwapMode && task.use_source_audio_ref
                       ? "已就绪(自动≤5s)"
                       : "已就绪(直传)"}
                 </Tag>
-                <Tag
-                  color={
-                    task.use_source_audio_ref && task.source_audio_url ? "success" : "default"
-                  }
-                >
-                  音频2(原视频语气+BGM):{" "}
-                  {!task.use_source_audio_ref
-                    ? "已关闭"
-                    : task.source_audio_url
-                      ? "已就绪(自动控总长≤14s)"
-                      : "未提取原视频"}
-                </Tag>
-                {task.use_reference_video && (
+                {!isSwapMode && (
                   <Tag
-                    color={task.source_video_url && diag?.public_media_ready ? "success" : "warning"}
+                    color={
+                      task.use_source_audio_ref && task.source_audio_url ? "success" : "default"
+                    }
                   >
-                    视频1(画面):{" "}
-                    {!task.source_video_url
-                      ? "未提取原视频"
-                      : diag?.public_media_ready
-                        ? "已就绪"
-                        : "需公网基址"}
+                    音频2(原视频语气+BGM):{" "}
+                    {!task.use_source_audio_ref
+                      ? "已关闭"
+                      : task.source_audio_url
+                        ? "已就绪(自动控总长≤14s)"
+                        : "未提取原视频"}
                   </Tag>
                 )}
               </Space>
@@ -1122,7 +1502,11 @@ export function Workbench(): ReactElement {
             </div>
             <TextArea
               rows={6}
-              placeholder="点击上方「按模板重组」将图片1/视频1/音频1引用、语气分析与台词合成为 Seedance 提示词..."
+              placeholder={
+                isSwapMode
+                  ? "点击上方「按模板重组」将图片1(目标人物)/视频1(白模动作)/图片2(背景)/音频1(音色)与手写剧本合成为换人物 Seedance 提示词..."
+                  : "点击上方「按模板重组」将图片1(形象)/图片2(背景)/音频1(音色)/音频2(语气)引用、动作文字分镜与台词合成为 Seedance 提示词..."
+              }
               value={task.seedance_prompt}
               onChange={(e) => patchTaskLocal({ seedance_prompt: e.target.value })}
               onBlur={() => void saveTaskFields({ seedance_prompt: task.seedance_prompt })}
@@ -1325,7 +1709,7 @@ export function Workbench(): ReactElement {
               },
               {
                 key: "source",
-                label: "原视频对照",
+                label: isSwapMode ? "白模参考视频" : "原视频对照",
                 children: (
                   <div className="video-stage">
                     {task.source_video_url ? (
@@ -1333,7 +1717,7 @@ export function Workbench(): ReactElement {
                     ) : (
                       <div className="video-empty">
                         <PlayCircleOutlined />
-                        <div>尚未提取原视频</div>
+                        <div>{isSwapMode ? "尚未上传白模参考视频" : "尚未提取原视频"}</div>
                       </div>
                     )}
                   </div>

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"video-bleach/apps/backend/internal/config"
 	"video-bleach/apps/backend/internal/douyin"
@@ -65,6 +66,7 @@ func (p *Pipeline) DecorateTask(t *model.Task) {
 	t.SourceVideoURL = p.FileURL(t.SourceVideoPath)
 	t.SourceAudioURL = p.FileURL(t.SourceAudioPath)
 	t.SourceCoverURL = p.FileURL(t.SourceCoverPath)
+	t.BackgroundImageURL = p.FileURL(t.BackgroundImagePath)
 	t.GeneratedAudioURL = p.FileURL(t.GeneratedAudioPath)
 	t.RawVideoURL = p.FileURL(t.RawVideoPath)
 	t.FinalVideoURL = p.FileURL(t.FinalVideoPath)
@@ -319,6 +321,56 @@ func (p *Pipeline) ExtractUploadedVideo(ctx context.Context, taskID uint64, vide
 	audioRel := filepath.Join(taskDirRel, "source.mp3")
 	coverRel := filepath.Join(taskDirRel, "cover.jpg")
 	return p.finishSourceMediaExtraction(ctx, &task, setting, videoRel, audioRel, coverRel)
+}
+
+// AttachWhiteModelVideo 绑定「换人物」模式上传的白模参考视频（不执行语音转文字/洗稿分析，直接作为 Seedance 视频1参考）。
+func (p *Pipeline) AttachWhiteModelVideo(ctx context.Context, taskID uint64, videoRel, originalName string) (*model.Task, error) {
+	var task model.Task
+	if err := p.DB.First(&task, taskID).Error; err != nil {
+		return nil, err
+	}
+	oldVideoPath := strings.TrimSpace(task.SourceVideoPath)
+
+	task.Mode = model.TaskModeSwap
+	task.SourceType = "white_model"
+	task.SourceTitle = originalName
+	if task.Title == "" || strings.HasPrefix(task.Title, "新换人物任务") || strings.HasPrefix(task.Title, "新洗稿任务") {
+		task.Title = truncateRunes(strings.TrimSuffix(originalName, filepath.Ext(originalName)), 32)
+	}
+	task.SourceVideoPath = videoRel
+	task.UseReferenceVideo = true
+	task.UseSourceAudioRef = false
+	task.ErrorMessage = ""
+
+	if info, err := p.Media.Probe(ctx, p.AbsPath(videoRel)); err == nil && info.DurationSec > 0 {
+		task.SourceDurationSec = math.Round(info.DurationSec*10) / 10
+	}
+	coverRel := fmt.Sprintf("tasks/%d/cover.jpg", task.ID)
+	if err := p.Media.ExtractFrame(ctx, p.AbsPath(videoRel), p.AbsPath(coverRel), false); err == nil {
+		task.SourceCoverPath = coverRel
+	}
+
+	task.Status = "extracted"
+	if task.SourceDurationSec > 0 {
+		task.StepMessage = fmt.Sprintf("白模参考视频已上传（时长 %.1fs），请手动填写剧本文案并选择人物形象", task.SourceDurationSec)
+	} else {
+		task.StepMessage = "白模参考视频已上传，请手动填写剧本文案并选择人物形象"
+	}
+
+	if setting, err := p.GetSetting(); err == nil {
+		if strings.TrimSpace(task.SeedancePrompt) == "" && strings.TrimSpace(task.RewrittenText) != "" {
+			task.SeedancePrompt = p.BuildSeedancePrompt(setting, task)
+		}
+	}
+
+	if err := p.DB.Save(&task).Error; err != nil {
+		return nil, err
+	}
+	if oldVideoPath != "" && oldVideoPath != videoRel {
+		_ = os.Remove(p.AbsPath(oldVideoPath))
+	}
+	p.DecorateTask(&task)
+	return &task, nil
 }
 
 func (p *Pipeline) finishSourceMediaExtraction(ctx context.Context, task *model.Task, setting model.AppSetting, videoRel, audioRel, coverRel string) (*model.Task, error) {
@@ -587,6 +639,15 @@ func (p *Pipeline) RewriteCopy(ctx context.Context, taskID uint64, customPrompt 
 	if err != nil {
 		return nil, err
 	}
+	if task.Mode == model.TaskModeSwap {
+		if strings.TrimSpace(task.SourceVideoPath) == "" {
+			return nil, fmt.Errorf("换人物模式请先上传白模参考视频（作为视频1驱动动作与运镜）")
+		}
+		_, tosErr := p.TOSClient(setting)
+		if tosErr != nil && strings.TrimSpace(setting.PublicMediaBaseURL) == "" {
+			return nil, fmt.Errorf("换人物模式需要将白模视频作为视频1传给 Seedance，请先在「系统配置」填写火山 TOS 私有桶（推荐）或公网媒体基址")
+		}
+	}
 	ark, err := p.ArkClient(setting)
 	if err != nil {
 		return nil, err
@@ -633,6 +694,15 @@ func (p *Pipeline) GenerateTitleAndHashtags(ctx context.Context, taskID uint64) 
 	if err != nil {
 		return nil, err
 	}
+	if task.Mode == model.TaskModeSwap {
+		if strings.TrimSpace(task.SourceVideoPath) == "" {
+			return nil, fmt.Errorf("换人物模式请先上传白模参考视频（作为视频1驱动动作与运镜）")
+		}
+		_, tosErr := p.TOSClient(setting)
+		if tosErr != nil && strings.TrimSpace(setting.PublicMediaBaseURL) == "" {
+			return nil, fmt.Errorf("换人物模式需要将白模视频作为视频1传给 Seedance，请先在「系统配置」填写火山 TOS 私有桶（推荐）或公网媒体基址")
+		}
+	}
 	ark, err := p.ArkClient(setting)
 	if err != nil {
 		return nil, err
@@ -656,9 +726,18 @@ func (p *Pipeline) BuildSeedancePrompt(setting model.AppSetting, task model.Task
 }
 
 func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Task, scriptOverride, cameraOverride string) string {
-	tpl := strings.TrimSpace(setting.SeedancePromptTemplate)
-	if tpl == "" {
-		tpl = model.DefaultSeedancePrompt
+	isSwap := task.Mode == model.TaskModeSwap
+	var tpl string
+	if isSwap {
+		tpl = strings.TrimSpace(setting.SwapSeedancePromptTemplate)
+		if tpl == "" {
+			tpl = model.DefaultSwapSeedancePrompt
+		}
+	} else {
+		tpl = strings.TrimSpace(setting.SeedancePromptTemplate)
+		if tpl == "" {
+			tpl = model.DefaultSeedancePrompt
+		}
 	}
 
 	var analysis model.ToneAnalysis
@@ -671,7 +750,11 @@ func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Tas
 		toneDirectives = strings.TrimSpace(task.ToneNotes)
 	}
 	if toneDirectives == "" {
-		toneDirectives = "语气温和自然、像朋友面对面聊天，重音清晰有感染力"
+		if isSwap {
+			toneDirectives = "语气自然流畅、情绪贴合台词内容，语速与视频1的肢体动作节奏同步"
+		} else {
+			toneDirectives = "语气温和自然、像朋友面对面聊天，重音清晰有感染力"
+		}
 	}
 
 	emotion := analysis.Emotion
@@ -691,7 +774,11 @@ func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Tas
 		cameraStyle = strings.TrimSpace(task.CameraStyle)
 	}
 	if cameraStyle == "" {
-		cameraStyle = "固定中近景口播镜头，人物居中构图"
+		if isSwap {
+			cameraStyle = "跟随视频1的景别与运镜节奏，写实自然电影感画质"
+		} else {
+			cameraStyle = "固定中近景口播镜头，人物居中构图"
+		}
 	}
 	script := strings.TrimSpace(scriptOverride)
 	if script == "" {
@@ -728,7 +815,24 @@ func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Tas
 		visualStoryboard = "人物正对镜头自然讲述，配合语义适时点头与轻幅手势强调重点"
 	}
 
+	hasBackground := strings.TrimSpace(task.BackgroundImagePath) != ""
+	var backgroundDirective string
+	if isSwap {
+		if hasBackground {
+			backgroundDirective = "拍摄场景、背景环境布局、空间景深与整体光影氛围严格参考图片2，替换视频1原有的白模/纯色背景，将图片1的人物自然置身于图片2的场景中，人物边缘与环境光影、色温和谐融合"
+		} else {
+			backgroundDirective = "场景背景与空间结构自然承接视频1的环境氛围（若视频1为纯色白模棚拍底，则生成干净自然的实景环境），保持人物与环境光影统一"
+		}
+	} else {
+		if hasBackground {
+			backgroundDirective = "拍摄场景、背景环境布局、空间景深与整体光影氛围严格参考图片2，忽略图片1原有背景，将图片1的人物自然置身于图片2的场景中，人物边缘与环境光影、色温和谐融合"
+		} else {
+			backgroundDirective = "环境背景与光影风格延续图片1的画面基调，保持背景干净自然"
+		}
+	}
+
 	replacer := strings.NewReplacer(
+		"{{background_directive}}", backgroundDirective,
 		"{{tone_directives}}", toneDirectives,
 		"{{emotion}}", emotion,
 		"{{pacing}}", pacing,
@@ -739,8 +843,22 @@ func (p *Pipeline) buildPromptForScript(setting model.AppSetting, task model.Tas
 		"{{visual_storyboard}}", visualStoryboard,
 	)
 	rendered := replacer.Replace(tpl)
-	// 兼容老数据库中未包含 {{visual_storyboard}} 占位符的已保存模板：若有视觉分镜结果则自动附带
-	if !strings.Contains(tpl, "{{visual_storyboard}}") && strings.TrimSpace(task.VisualNotes) != "" {
+	// 兼容老数据库中未包含 {{background_directive}} 且未显式提及图片2的自定义模板
+	if hasBackground && !strings.Contains(tpl, "{{background_directive}}") && !strings.Contains(rendered, "图片2") {
+		legacyLead := "人物外貌、服装与环境光影严格保持图片1的一致性"
+		if strings.Contains(rendered, legacyLead) {
+			rendered = strings.Replace(
+				rendered,
+				legacyLead,
+				"出镜人物的外貌、五官、发型与服装严格保持图片1的一致性；"+backgroundDirective,
+				1,
+			)
+		} else {
+			rendered = rendered + "\n【背景场景参考】" + backgroundDirective + "。"
+		}
+	}
+	// 兼容老数据库中未包含 {{visual_storyboard}} 占位符的已保存模板：洗稿模式下若有视觉分镜结果则自动附带
+	if !isSwap && !strings.Contains(tpl, "{{visual_storyboard}}") && strings.TrimSpace(task.VisualNotes) != "" {
 		rendered = rendered + "\n【画面与秒级动作分镜】\n" + strings.TrimSpace(task.VisualNotes)
 	}
 	return rendered
@@ -1029,6 +1147,15 @@ func (p *Pipeline) StartSeedanceGeneration(taskID uint64, overridePrompt, overri
 	if err != nil {
 		return nil, err
 	}
+	if task.Mode == model.TaskModeSwap {
+		if strings.TrimSpace(task.SourceVideoPath) == "" {
+			return nil, fmt.Errorf("换人物模式请先上传白模参考视频（作为视频1驱动动作与运镜）")
+		}
+		_, tosErr := p.TOSClient(setting)
+		if tosErr != nil && strings.TrimSpace(setting.PublicMediaBaseURL) == "" {
+			return nil, fmt.Errorf("换人物模式需要将白模视频作为视频1传给 Seedance，请先在「系统配置」填写火山 TOS 私有桶（推荐）或公网媒体基址")
+		}
+	}
 	ark, err := p.ArkClient(setting)
 	if err != nil {
 		return nil, err
@@ -1071,17 +1198,18 @@ func (p *Pipeline) StartSeedanceGeneration(taskID uint64, overridePrompt, overri
 	p.DB.Model(&model.PromptRun{}).Where("task_id = ?", task.ID).Select("COALESCE(MAX(version), 0)").Scan(&maxVer)
 
 	run := model.PromptRun{
-		TaskID:      task.ID,
-		Version:     maxVer + 1,
-		Model:       modelID,
-		Prompt:      prompt,
-		ToneNotes:   task.ToneNotes,
-		AudioMode:   task.AudioMode,
-		AvatarID:    task.AvatarID,
-		VoiceID:     task.VoiceID,
-		Ratio:       ratio,
-		DurationSec: segDur,
-		Status:      "running",
+		TaskID:              task.ID,
+		Version:             maxVer + 1,
+		Model:               modelID,
+		Prompt:              prompt,
+		ToneNotes:           task.ToneNotes,
+		AudioMode:           task.AudioMode,
+		AvatarID:            task.AvatarID,
+		BackgroundImagePath: task.BackgroundImagePath,
+		VoiceID:             task.VoiceID,
+		Ratio:               ratio,
+		DurationSec:         segDur,
+		Status:              "running",
 	}
 	if err := p.DB.Create(&run).Error; err != nil {
 		return nil, err
@@ -1127,6 +1255,27 @@ func (p *Pipeline) executeSeedanceRun(taskID, runID uint64, setting model.AppSet
 	// 临时 trycloudflare 隧道跨境拉取极易超时/断流；对于本地小体积图片和音频（≤6MB），优先走 Base64 Data URI 直传北京方舟
 	preferInlineMedia := !hasPublicBase || strings.Contains(strings.ToLower(setting.PublicMediaBaseURL), "trycloudflare.com")
 	maxAllowed := maxModelDurationSec(run.Model, setting.SeedanceModel)
+
+	// 换人物模式需要把白模视频片段传给 Seedance（video_url）：优先使用 TOS 私有桶临时预签名中转，任务结束自动清理
+	var tosClient *volcengine.TOSClient
+	if strings.TrimSpace(setting.TOSBucket) != "" {
+		if tc, tErr := p.TOSClient(setting); tErr == nil {
+			tosClient = tc
+		}
+	}
+	var tempTOSKeys []string
+	defer func() {
+		if tosClient == nil || len(tempTOSKeys) == 0 {
+			return
+		}
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cleanCancel()
+		for _, k := range tempTOSKeys {
+			if err := tosClient.DeleteObject(cleanCtx, k); err != nil {
+				slog.Warn("清理 Seedance 临时参考视频 TOS 对象失败", "key", k, "error", err)
+			}
+		}
+	}()
 
 	resolveInlineOrPublic := func(rel string) (localPath, pubURL string) {
 		if rel == "" {
@@ -1268,6 +1417,19 @@ func (p *Pipeline) executeSeedanceRun(taskID, runID uint64, setting model.AppSet
 		}
 	}
 
+	// 3.5 准备场景背景参考图（图片2，可选，用于替代原视频场景背景）
+	var bgImageRef *volcengine.SeedanceImageRef
+	if bgRel := strings.TrimSpace(task.BackgroundImagePath); bgRel != "" {
+		if _, statErr := os.Stat(p.AbsPath(bgRel)); statErr == nil {
+			bgPath, bgPub := resolveInlineOrPublic(bgRel)
+			bgImageRef = &volcengine.SeedanceImageRef{
+				Path:      bgPath,
+				PublicURL: bgPub,
+				Role:      "reference_image",
+			}
+		}
+	}
+
 	totalSegs := len(plans)
 	clipRelPaths := make([]string, 0, totalSegs)
 	remoteIDs := make([]string, 0, totalSegs)
@@ -1277,38 +1439,86 @@ func (p *Pipeline) executeSeedanceRun(taskID, runID uint64, setting model.AppSet
 		images := []volcengine.SeedanceImageRef{baseImageRef}
 		segPrompt := plan.prompt
 
-		// 双图锚定连续续接：第 2 段起同时传 图片1(原图锁脸) + 图片2(上一段末帧锁姿势)
-		if task.StitchStrategy == "dual_anchor" && prevLastFrameRef != nil {
-			images = append(images, *prevLastFrameRef)
-			segPrompt = fmt.Sprintf("首帧自然承接图片2的姿势与景别，人物外貌服装严格锁定图片1。\n%s", segPrompt)
+		// 有场景背景参考图时，固定挂载为 图片2
+		if bgImageRef != nil {
+			images = append(images, *bgImageRef)
+			if !strings.Contains(segPrompt, "图片2") {
+				segPrompt = "拍摄场景、背景环境布局与整体光影氛围严格参考图片2，忽略图片1原有背景，将图片1的人物自然置身于图片2的场景中，光影融合自然无抠图感。\n" + segPrompt
+			}
 		}
 
-		// 全模态视频参考（视频1）：截取原抖音视频的对应片段（≤12s）作为语气/动作风格参考
+		// 末帧锚定连续续接：第 2 段起追加上一段末帧作为姿势/景别锚点
+		// 无背景图时末帧为 图片2；有背景图时末帧为 图片3
+		if task.StitchStrategy == "dual_anchor" && prevLastFrameRef != nil {
+			images = append(images, *prevLastFrameRef)
+			if bgImageRef != nil {
+				segPrompt = fmt.Sprintf("首帧自然承接图片3的姿势与景别，人物外貌服装严格锁定图片1，拍摄背景与环境光影严格保持图片2的一致性。\n%s", segPrompt)
+			} else {
+				segPrompt = fmt.Sprintf("首帧自然承接图片2的姿势与景别，人物外貌服装严格锁定图片1。\n%s", segPrompt)
+			}
+		}
+
+		// 全模态视频参考（视频1）：
+		// - 洗稿模式（bleach）：因真人版权合规，不传入原视频画面，动作以文字分镜驱动、背景通过图片2参考；
+		// - 换人物模式（swap）：传入本地上传的白模参考视频对应片段（≤14s）作为 视频1(reference_video)，优先经 TOS 私有桶预签名中转，未配 TOS 时回退公网媒体基址。
 		var videos []volcengine.SeedanceVideoRef
-		if task.UseReferenceVideo && task.SourceVideoPath != "" && hasPublicBase {
+		if task.Mode == model.TaskModeSwap && strings.TrimSpace(task.SourceVideoPath) != "" {
 			refDur := float64(plan.durationSec)
-			if refDur > 12 {
-				refDur = 12
+			if refDur > 14 {
+				refDur = 14
+			}
+			if refDur < 2 {
+				refDur = 2
 			}
 			refStart := plan.refVideoStart
-			if task.SourceDurationSec > 0 && refStart+3 >= task.SourceDurationSec {
+			if task.SourceDurationSec > 0 && refStart+2.5 >= task.SourceDurationSec {
 				refStart = 0
 			}
 			refClipRel := fmt.Sprintf("tasks/%d/runs/v%d_ref_%02d.mp4", task.ID, run.Version, idx+1)
-			if err := p.Media.TrimVideoClip(ctx, p.AbsPath(task.SourceVideoPath), p.AbsPath(refClipRel), refStart, refDur); err == nil {
-				videos = append(videos, volcengine.SeedanceVideoRef{
-					PublicURL: p.PublicFileURL(setting, refClipRel),
-					Role:      "reference_video",
-				})
+			refClipAbs := p.AbsPath(refClipRel)
+			if err := p.Media.TrimVideoClip(ctx, p.AbsPath(task.SourceVideoPath), refClipAbs, refStart, refDur); err != nil {
+				failRun(fmt.Errorf("裁剪白模参考视频片段失败: %w", err))
+				return
+			}
+
+			var refVideoURL string
+			if tosClient != nil {
+				tempKey := fmt.Sprintf("video-bleach/ref-videos/task_%d_v%d_%02d_%s.mp4", task.ID, run.Version, idx+1, uuid.NewString()[:8])
+				task.StepMessage = fmt.Sprintf("正在将白模参考视频（第 %d/%d 段）中转至 TOS...", idx+1, totalSegs)
+				_ = p.DB.Save(&task).Error
+				if err := tosClient.PutFile(ctx, tempKey, refClipAbs); err != nil {
+					failRun(fmt.Errorf("上传白模参考视频到 TOS 失败: %w", err))
+					return
+				}
+				tempTOSKeys = append(tempTOSKeys, tempKey)
+				presigned, err := tosClient.PresignGetURL(tempKey, 60*time.Minute, false)
+				if err != nil {
+					failRun(fmt.Errorf("生成白模参考视频预签名链接失败: %w", err))
+					return
+				}
+				refVideoURL = presigned
+			} else if hasPublicBase {
+				refVideoURL = p.PublicFileURL(setting, refClipRel)
+			} else {
+				failRun(fmt.Errorf("换人物模式缺少白模视频中转地址：请先在「系统配置」配置火山 TOS 存储桶或公网媒体基址"))
+				return
+			}
+
+			videos = append(videos, volcengine.SeedanceVideoRef{
+				PublicURL: refVideoURL,
+				Role:      "reference_video",
+			})
+			if !strings.Contains(segPrompt, "视频1") {
+				segPrompt = "将视频1中的白模主体精准替换为图片1的人物形象，人物的动作姿态、手势节奏与镜头运镜轨迹严格参考视频1。\n" + segPrompt
 			}
 		}
 
 		// 全模态音频参考：
 		// - 音频1：用户音色干声 / TTS 合成片段（锁死音色）
-		// - 音频2（可选）：从抖音原视频分离的 MP3 片段（模仿原视频语气、节奏与背景音乐，且规避真人视频画面风控）
+		// - 音频2（洗稿模式可选）：从抖音原视频分离的 MP3 片段（模仿原视频语气、节奏与背景音乐）
 		// 注意：Seedance 2.0 要求所有 reference_audio 合计总时长 ≤ 15 秒（每段 2~15 秒），这里自动分配总预算 ≤ 14.0 秒！
 		var audios []volcengine.SeedanceAudioRef
-		wantSourceAudio := task.UseSourceAudioRef && task.SourceAudioPath != ""
+		wantSourceAudio := task.Mode != model.TaskModeSwap && task.UseSourceAudioRef && task.SourceAudioPath != ""
 		usedAudioSec := 0.0
 
 		if plan.audioRel != "" {

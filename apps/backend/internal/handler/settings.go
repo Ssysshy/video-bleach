@@ -84,11 +84,12 @@ func (s *Server) updateSettings(c *gin.Context) {
 		PublicMediaBaseURL     *string `json:"public_media_base_url"`
 		BackupParserURL        *string `json:"backup_parser_url"`
 		BackupParserKey        *string `json:"backup_parser_key"`
-		ToneAnalysisPrompt     *string `json:"tone_analysis_prompt"`
-		VisualAnalysisPrompt   *string `json:"visual_analysis_prompt"`
-		RewritePrompt          *string `json:"rewrite_prompt"`
-		TitlePrompt            *string `json:"title_prompt"`
-		SeedancePromptTemplate *string `json:"seedance_prompt_template"`
+		ToneAnalysisPrompt         *string `json:"tone_analysis_prompt"`
+		VisualAnalysisPrompt       *string `json:"visual_analysis_prompt"`
+		RewritePrompt              *string `json:"rewrite_prompt"`
+		TitlePrompt                *string `json:"title_prompt"`
+		SeedancePromptTemplate     *string `json:"seedance_prompt_template"`
+		SwapSeedancePromptTemplate *string `json:"swap_seedance_prompt_template"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, "请求参数无效: "+err.Error())
@@ -127,6 +128,7 @@ func (s *Server) updateSettings(c *gin.Context) {
 	assignStr(&m.RewritePrompt, req.RewritePrompt)
 	assignStr(&m.TitlePrompt, req.TitlePrompt)
 	assignStr(&m.SeedancePromptTemplate, req.SeedancePromptTemplate)
+	assignStr(&m.SwapSeedancePromptTemplate, req.SwapSeedancePromptTemplate)
 
 	// 密钥字段：仅当传入非空新值时覆盖，传空字符串不误删已有密钥（传 "__CLEAR__" 可显式清空）
 	updateSecret := func(encDst *string, src *string) error {
@@ -190,6 +192,25 @@ func (s *Server) updateSettings(c *gin.Context) {
 		_ = s.Pipe.DB.Model(&model.Task{}).
 			Where("status <> ? AND (seedance_model = ? OR seedance_model = ?)", "completed", prevSeedanceModel, "").
 			Update("seedance_model", m.SeedanceModel).Error
+	}
+	ok(c, s.buildSettingView(m))
+}
+
+func (s *Server) resetDefaultPrompts(c *gin.Context) {
+	m, err := s.Pipe.GetSetting()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	m.ToneAnalysisPrompt = model.DefaultToneAnalysisPrompt
+	m.VisualAnalysisPrompt = model.DefaultVisualAnalysisPrompt
+	m.RewritePrompt = model.DefaultRewritePrompt
+	m.TitlePrompt = model.DefaultTitlePrompt
+	m.SeedancePromptTemplate = model.DefaultSeedancePrompt
+	m.SwapSeedancePromptTemplate = model.DefaultSwapSeedancePrompt
+	if err := s.Pipe.DB.Save(&m).Error; err != nil {
+		fail(c, http.StatusInternalServerError, "恢复默认提示词失败: "+err.Error())
+		return
 	}
 	ok(c, s.buildSettingView(m))
 }

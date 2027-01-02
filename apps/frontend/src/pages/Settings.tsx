@@ -7,6 +7,7 @@ import {
   Col,
   Form,
   Input,
+  Popconfirm,
   Row,
   Space,
   Tag,
@@ -18,6 +19,7 @@ import {
   CloudServerOutlined,
   CloudSyncOutlined,
   ExperimentOutlined,
+  ReloadOutlined,
   SaveOutlined,
   SoundOutlined,
 } from "@ant-design/icons";
@@ -43,6 +45,7 @@ export function Settings(): ReactElement {
   const [testingTOS, setTestingTOS] = useState<boolean>(false);
   const [testingAsset, setTestingAsset] = useState<boolean>(false);
   const [syncingModels, setSyncingModels] = useState<boolean>(false);
+  const [resettingPrompts, setResettingPrompts] = useState<boolean>(false);
   const [remoteLLMModels, setRemoteLLMModels] = useState<string[]>([]);
   const [remoteSeedanceModels, setRemoteSeedanceModels] = useState<string[]>([]);
 
@@ -174,6 +177,27 @@ export function Settings(): ReactElement {
       void message.error(errorText(err));
     } finally {
       setSyncingModels(false);
+    }
+  };
+
+  const handleResetPrompts = async () => {
+    setResettingPrompts(true);
+    try {
+      const updated = await write<AppSetting>("/settings/reset-prompts", {});
+      setSetting(updated);
+      form.setFieldsValue({
+        tone_analysis_prompt: updated.tone_analysis_prompt,
+        visual_analysis_prompt: updated.visual_analysis_prompt,
+        rewrite_prompt: updated.rewrite_prompt,
+        title_prompt: updated.title_prompt,
+        seedance_prompt_template: updated.seedance_prompt_template,
+        swap_seedance_prompt_template: updated.swap_seedance_prompt_template,
+      });
+      void message.success("已恢复为最新默认提示词模板（含洗稿与换人物双模板）");
+    } catch (err) {
+      void message.error(errorText(err));
+    } finally {
+      setResettingPrompts(false);
     }
   };
 
@@ -469,8 +493,18 @@ export function Settings(): ReactElement {
         <Card
           title={
             <Space>
-              <ExperimentOutlined /> 默认提示词模板（持续迭代优化语气模仿效果）
+              <ExperimentOutlined /> 默认提示词模板（持续迭代优化语气模仿与背景融合效果）
             </Space>
+          }
+          extra={
+            <Popconfirm
+              title="确认将全部 6 套提示词恢复为系统最新默认模板？"
+              onConfirm={() => void handleResetPrompts()}
+            >
+              <Button size="small" icon={<ReloadOutlined />} loading={resettingPrompts}>
+                恢复默认提示词
+              </Button>
+            </Popconfirm>
           }
           style={{ marginBottom: 16 }}
         >
@@ -478,11 +512,11 @@ export function Settings(): ReactElement {
             type="info"
             showIcon
             style={{ marginBottom: 14 }}
-            message="Seedance 模板可用变量：{{tone_directives}}（语气指令）、{{emotion}}（情绪）、{{pacing}}（节奏停顿）、{{gesture_cues}}（肢体表情）、{{visual_storyboard}}（原视频抽帧拆解的秒级动作分镜）、{{voice_description}}（音色描述）、{{camera_style}}（镜头风格）、{{script}}（洗稿后台词）"
+            message="Seedance 模板可用变量：{{background_directive}}（图片2背景融合指令，洗稿与换人物通用）、{{tone_directives}}（语气指令）、{{emotion}}（情绪）、{{pacing}}（节奏停顿）、{{gesture_cues}}（肢体表情）、{{visual_storyboard}}（洗稿模式纯文字动作分镜）、{{voice_description}}（音色描述）、{{camera_style}}（镜头风格）、{{script}}（口播/剧本文案）。换人物模式中 视频1=白模视频、图片1=人物形象、图片2=可选背景图、音频1=音色。"
           />
           <Row gutter={16}>
             <Col xs={24} lg={12}>
-              <Form.Item name="seedance_prompt_template" label="Seedance 视频生成默认提示词模板">
+              <Form.Item name="seedance_prompt_template" label="【洗稿】Seedance 视频生成默认提示词模板">
                 <Input.TextArea rows={9} />
               </Form.Item>
               <Form.Item name="tone_analysis_prompt" label="原视频语气与节奏分析提示词">
@@ -493,8 +527,11 @@ export function Settings(): ReactElement {
               </Form.Item>
             </Col>
             <Col xs={24} lg={12}>
-              <Form.Item name="rewrite_prompt" label="爆款口播洗稿提示词">
+              <Form.Item name="swap_seedance_prompt_template" label="【换人物 · 白模参考】Seedance 默认提示词模板">
                 <Input.TextArea rows={9} />
+              </Form.Item>
+              <Form.Item name="rewrite_prompt" label="爆款口播洗稿提示词">
+                <Input.TextArea rows={7} />
               </Form.Item>
               <Form.Item name="title_prompt" label="标题与话题生成提示词">
                 <Input.TextArea rows={7} />

@@ -70,6 +70,7 @@ func (s *Server) Router() *gin.Engine {
 		// 系统配置与环境检测
 		api.GET("/settings", s.getSettings)
 		api.PUT("/settings", s.updateSettings)
+		api.POST("/settings/reset-prompts", s.resetDefaultPrompts)
 		api.POST("/settings/test-ark", s.testArk)
 		api.POST("/settings/test-tos", s.testTOS)
 		api.POST("/settings/test-ark-asset", s.testArkAsset)
@@ -117,6 +118,8 @@ func (s *Server) Router() *gin.Engine {
 		api.POST("/tasks/:id/generate-video", s.generateVideo)
 		api.POST("/tasks/:id/post-edit", s.postEditTask)
 		api.POST("/tasks/:id/upload-bgm", s.uploadBGM)
+		api.POST("/tasks/:id/upload-background", s.uploadBackgroundImage)
+		api.DELETE("/tasks/:id/background", s.deleteBackgroundImage)
 		api.GET("/tasks/:id/runs", s.listPromptRuns)
 		api.DELETE("/tasks/:id/runs", s.clearPromptRuns)
 		api.DELETE("/tasks/:id/runs/:runId", s.deletePromptRun)
